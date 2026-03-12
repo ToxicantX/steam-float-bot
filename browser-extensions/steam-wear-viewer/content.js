@@ -4,6 +4,9 @@
   const hoverTimerByRow = new Map();
   const hoverLeaveByRow = new Map();
   const retryCountByRow = new Map();
+  const THRESHOLD_KEY = 'steam_wear_threshold';
+  let wearThreshold = Number(localStorage.getItem(THRESHOLD_KEY) || '0.15');
+  if (!Number.isFinite(wearThreshold) || wearThreshold < 0 || wearThreshold > 1) wearThreshold = 0.15;
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -81,6 +84,52 @@
     badge.textContent = text;
   }
 
+  function classForFloat(fv) {
+    return fv > wearThreshold ? 'wear-danger' : 'wear-safe';
+  }
+
+  function renderThresholdPanel() {
+    if (document.getElementById('wear-threshold-panel')) return;
+
+    const panel = document.createElement('div');
+    panel.id = 'wear-threshold-panel';
+    panel.style.cssText = 'position:fixed;right:12px;top:12px;z-index:99999;background:#111827cc;color:#fff;padding:6px 8px;border-radius:8px;font-size:12px;backdrop-filter:blur(4px);';
+
+    const label = document.createElement('label');
+    label.textContent = '磨损阈值: ';
+
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '0';
+    input.max = '1';
+    input.step = '0.001';
+    input.value = wearThreshold.toString();
+    input.style.cssText = 'width:72px;padding:2px 4px;border-radius:6px;border:1px solid #374151;background:#0b1220;color:#fff;';
+
+    const tip = document.createElement('span');
+    tip.textContent = ' >阈值红色，否则绿色';
+    tip.style.cssText = 'margin-left:6px;opacity:.85;';
+
+    input.addEventListener('change', () => {
+      const v = Number(input.value);
+      if (!Number.isFinite(v) || v < 0 || v > 1) return;
+      wearThreshold = v;
+      localStorage.setItem(THRESHOLD_KEY, String(v));
+
+      document.querySelectorAll('.market_listing_row[id^="listing_"]').forEach((row) => {
+        const id = row.id;
+        if (!cache.has(id)) return;
+        const fv = cache.get(id);
+        setBadge(row, `磨损 ${fv.toFixed(6)}`, classForFloat(fv));
+      });
+    });
+
+    label.appendChild(input);
+    panel.appendChild(label);
+    panel.appendChild(tip);
+    document.body.appendChild(panel);
+  }
+
   async function resolveFloatByHover(row) {
     const rowId = row.id || '';
     if (!rowId || inFlight.has(rowId)) return;
@@ -129,13 +178,14 @@
         const prev = cache.get(rowId);
         cache.set(rowId, fv);
         if (prev == null || Math.abs(prev - fv) > 0.000001) {
-          setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+          setBadge(row, `磨损 ${fv.toFixed(6)}`, classForFloat(fv));
         } else {
-          setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+          setBadge(row, `磨损 ${fv.toFixed(6)}`, classForFloat(fv));
         }
       } else if (cache.has(rowId)) {
         retryCountByRow.set(rowId, 0);
-        setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
+        const cv = cache.get(rowId);
+        setBadge(row, `磨损 ${cv.toFixed(6)}`, classForFloat(cv));
       } else {
         const c = (retryCountByRow.get(rowId) || 0) + 1;
         retryCountByRow.set(rowId, c);
@@ -163,8 +213,10 @@
     if (row.dataset.floatBoundId === rowId) return;
     row.dataset.floatBoundId = rowId;
 
-    if (cache.has(rowId)) setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
-    else setBadge(row, '悬浮自动读取磨损', 'wear-ww');
+    if (cache.has(rowId)) {
+      const cv = cache.get(rowId);
+      setBadge(row, `磨损 ${cv.toFixed(6)}`, classForFloat(cv));
+    } else setBadge(row, '悬浮自动读取磨损', 'wear-ww');
 
     const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
 
@@ -223,6 +275,7 @@
   function boot() {
     bindAll();
     observeRows();
+    renderThresholdPanel();
   }
 
   if (document.readyState === 'loading') {
