@@ -2,6 +2,8 @@
   const cache = new Map();
   const inFlight = new Set();
   const activeTokenByRow = new Map();
+  const hoverTimerByRow = new Map();
+  let currentHoverRowId = null;
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -100,8 +102,9 @@
       let fv = null;
       const start = Date.now();
       while (Date.now() - start < 3200) {
-        // 如果中途有更新触发，这次读取作废
+        // 如果中途有更新触发，或鼠标已不在该行，这次读取作废
         if (activeTokenByRow.get(rowId) !== token) return;
+        if (currentHoverRowId !== rowId) return;
 
         fv = getVisibleFloatForName(itemName);
         if (typeof fv === 'number' && Number.isFinite(fv)) break;
@@ -110,6 +113,7 @@
       }
 
       if (activeTokenByRow.get(rowId) !== token) return;
+      if (currentHoverRowId !== rowId) return;
 
       if (typeof fv === 'number') {
         cache.set(rowId, fv);
@@ -127,8 +131,25 @@
     row.dataset.floatBound = '1';
     setBadge(row, '悬浮图片自动读取', 'wear-ww');
 
+    const rowId = row.id || '';
     const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
-    trigger.addEventListener('mouseenter', () => resolveRowFloat(row), { passive: true });
+
+    trigger.addEventListener('mouseenter', () => {
+      currentHoverRowId = rowId;
+      const old = hoverTimerByRow.get(rowId);
+      if (old) clearTimeout(old);
+      const t = setTimeout(() => {
+        if (currentHoverRowId === rowId) resolveRowFloat(row);
+      }, 140);
+      hoverTimerByRow.set(rowId, t);
+    }, { passive: true });
+
+    trigger.addEventListener('mouseleave', () => {
+      const old = hoverTimerByRow.get(rowId);
+      if (old) clearTimeout(old);
+      hoverTimerByRow.delete(rowId);
+      if (currentHoverRowId === rowId) currentHoverRowId = null;
+    }, { passive: true });
   }
 
   function bindAll(root = document) {
