@@ -4,7 +4,6 @@
   const hoverTimerByRow = new Map();
   const hoverLeaveByRow = new Map();
   const retryCountByRow = new Map();
-  const payloadCacheByName = new Map();
   const THRESHOLD_KEY = 'steam_wear_threshold';
   let wearThreshold = Number(localStorage.getItem(THRESHOLD_KEY) || '0.15');
   if (!Number.isFinite(wearThreshold) || wearThreshold < 0 || wearThreshold > 1) wearThreshold = 0.15;
@@ -27,40 +26,8 @@
 
   function findPayloadForName(itemName) {
     const target = normalizeName(itemName);
-
-    const cached = payloadCacheByName.get(target);
-    if (cached && Date.now() - cached.ts < 800) return cached.payload;
-
-    // 优先扫描 hover 相关容器（更快）
-    const fastScopes = [
-      ...document.querySelectorAll('.hover_box, .item_desc_content, .inventory_iteminfo')
-    ];
-
-    const scanNodes = (scopes) => {
-      for (const scope of scopes) {
-        const st = getComputedStyle(scope);
-        if (st.display === 'none' || st.visibility === 'hidden') continue;
-
-        const text = (scope.textContent || '').trim();
-        if (!text || text.length < 6 || text.length > 1200) continue;
-        if (target && !text.includes(target)) continue;
-
-        const fv = extractFloat(text);
-        if (typeof fv === 'number' && Number.isFinite(fv)) {
-          return { floatValue: fv, sourceText: text };
-        }
-      }
-      return null;
-    };
-
-    const fastHit = scanNodes(fastScopes);
-    if (fastHit) {
-      payloadCacheByName.set(target, { ts: Date.now(), payload: fastHit });
-      return fastHit;
-    }
-
-    // 兜底全局扫描（兼容页面结构变动）
     const nodes = [...document.querySelectorAll('div, span')];
+
     for (const el of nodes) {
       const st = getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden') continue;
@@ -71,18 +38,14 @@
 
       const fv = extractFloat(text);
       if (typeof fv === 'number' && Number.isFinite(fv)) {
-        const payload = { floatValue: fv, sourceText: text };
-        payloadCacheByName.set(target, { ts: Date.now(), payload });
-        return payload;
+        return { floatValue: fv, sourceText: text };
       }
 
       const p = (el.parentElement?.textContent || '').trim();
       if (p && (!target || p.includes(target))) {
         const pf = extractFloat(p);
         if (typeof pf === 'number' && Number.isFinite(pf)) {
-          const payload = { floatValue: pf, sourceText: p };
-          payloadCacheByName.set(target, { ts: Date.now(), payload });
-          return payload;
+          return { floatValue: pf, sourceText: p };
         }
       }
     }
