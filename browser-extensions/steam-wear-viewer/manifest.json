@@ -2,13 +2,17 @@
   "manifest_version": 3,
   "name": "Steam 枪械磨损查看",
   "description": "在 Steam 市场搜索页识别并高亮 CS2 枪械外观磨损等级。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "content_scripts": [
     {
-      "matches": ["https://steamcommunity.com/market/search*"],
+      "matches": [
+        "https://steamcommunity.com/market/search*",
+        "https://steamcommunity.com/market/*"
+      ],
       "js": ["content.js"],
       "css": ["styles.css"],
-      "run_at": "document_idle"
+      "run_at": "document_end",
+      "all_frames": true
     }
   ]
 }
