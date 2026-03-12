@@ -1,23 +1,21 @@
 (() => {
-  function findInspectLink(row) {
-    return row.querySelector('.market_listing_row_action a[href^="steam://rungame/"]')?.getAttribute('href') || null;
+  const MAX_AUTO_SCAN = 30;
+  const cache = new Map();
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
   }
 
-  function ensureBadge(row) {
+  function setBadge(row, text, cls = 'wear-ft') {
     const nameBlock = row.querySelector('.market_listing_item_name_block');
     const nameEl = row.querySelector('.market_listing_item_name');
     const detailsEl = row.querySelector('.market_listing_row_details');
-    if (!nameBlock || !nameEl) return null;
+    if (!nameBlock || !nameEl) return;
 
     let wrap = row.querySelector('.wear-badge-wrap');
     if (!wrap) {
       wrap = document.createElement('div');
       wrap.className = 'wear-badge-wrap';
-      const badge = document.createElement('span');
-      badge.className = 'wear-badge wear-ft';
-      badge.textContent = '磨损获取中...';
-      wrap.appendChild(badge);
-
       if (detailsEl && detailsEl.parentElement === nameBlock) {
         nameBlock.insertBefore(wrap, detailsEl);
       } else {
@@ -25,86 +23,127 @@
       }
     }
 
-    return wrap.querySelector('.wear-badge');
-  }
+    let badge = wrap.querySelector('.wear-badge');
+    if (!badge) {
+      badge = document.createElement('span');
+      wrap.appendChild(badge);
+    }
 
-  function setBadge(row, text, cls = 'wear-ft') {
-    const badge = ensureBadge(row);
-    if (!badge) return;
     badge.className = `wear-badge ${cls}`;
     badge.textContent = text;
   }
 
-  function formatFloat(value) {
-    return Number(value).toFixed(5);
+  function readFloatFromHoverPanel() {
+    // 在页面中寻找“磨损率：0.12345”或“Float: 0.12345”
+    const nodes = document.querySelectorAll('div,span');
+    const re = /(磨损率|Float)\s*[:：]\s*([0-1](?:\.\d+)?)/i;
+
+    for (const n of nodes) {
+      const t = (n.textContent || '').trim();
+      if (!t || t.length > 120) continue;
+      const m = t.match(re);
+      if (m) return Number(m[2]);
+    }
+
+    return null;
+  }
+
+  async function probeFloatByHover(row) {
+    const target =
+      row.querySelector('.market_listing_item_img') ||
+      row.querySelector('.market_listing_item_name');
+
+    if (!target) return null;
+
+    target.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
+    target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+
+    for (let i = 0; i < 12; i++) {
+      await sleep(120);
+      const fv = readFloatFromHoverPanel();
+      if (typeof fv === 'number' && Number.isFinite(fv)) {
+        target.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
+        return fv;
+      }
+    }
+
+    target.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
+    return null;
   }
 
   async function processRow(row) {
     if (!row || row.dataset.floatDone === '1') return;
     row.dataset.floatDone = '1';
 
-    const inspectLink = findInspectLink(row);
-    if (!inspectLink) {
-      setBadge(row, '无检视链接', 'wear-ww');
+    const rowId = row.id || '';
+    if (cache.has(rowId)) {
+      setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
       return;
     }
 
-    setBadge(row, '磨损获取中...', 'wear-ft');
+    setBadge(row, '磨损读取中...', 'wear-ft');
 
-    try {
-      const result = await chrome.runtime.sendMessage({
-        type: 'GET_FLOAT',
-        inspectLink
-      });
-
-      if (result?.ok && typeof result.floatValue === 'number') {
-        setBadge(row, `磨损 ${formatFloat(result.floatValue)}`, 'wear-fn');
-      } else {
-        setBadge(row, '磨损获取失败', 'wear-bs');
-      }
-    } catch {
-      setBadge(row, '磨损获取失败', 'wear-bs');
+    const fv = await probeFloatByHover(row);
+    if (typeof fv === 'number') {
+      cache.set(rowId, fv);
+      setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+    } else {
+      setBadge(row, '请悬浮一次读取磨损', 'wear-ww');
+      // 用户手动悬浮时再补抓
+      row.addEventListener(
+        'mouseenter',
+        async () => {
+          if (cache.has(rowId)) return;
+          const got = readFloatFromHoverPanel() ?? (await probeFloatByHover(row));
+          if (typeof got === 'number') {
+            cache.set(rowId, got);
+            setBadge(row, `磨损 ${got.toFixed(6)}`, 'wear-fn');
+          }
+        },
+        { once: true }
+      );
     }
   }
 
-  function processRoot(root) {
-    if (!root) return;
-
-    if (root.matches?.('.market_listing_row[id^="listing_"]')) {
-      processRow(root);
-      return;
+  async function initialScan() {
+    const rows = [...document.querySelectorAll('.market_listing_row[id^="listing_"]')].slice(0, MAX_AUTO_SCAN);
+    for (const row of rows) {
+      // 串行，避免把页面拖卡
+      // eslint-disable-next-line no-await-in-loop
+      await processRow(row);
     }
-
-    root
-      .querySelectorAll?.('.market_listing_row[id^="listing_"]')
-      .forEach(processRow);
   }
 
-  function initialScan() {
-    document
-      .querySelectorAll('.market_listing_row[id^="listing_"]')
-      .forEach(processRow);
-  }
-
-  function boot() {
-    initialScan();
-
+  function observeNewRows() {
     const container = document.getElementById('searchResultsRows');
     if (!container) return;
 
     const observer = new MutationObserver((mutations) => {
+      const addedRows = [];
       for (const m of mutations) {
         m.addedNodes.forEach((n) => {
-          if (n.nodeType === 1) processRoot(n);
+          if (n.nodeType !== 1) return;
+          if (n.matches?.('.market_listing_row[id^="listing_"]')) addedRows.push(n);
+          n.querySelectorAll?.('.market_listing_row[id^="listing_"]').forEach((r) => addedRows.push(r));
         });
       }
+
+      // 新数据按需处理，且限制批量
+      addedRows.slice(0, 10).forEach((r) => processRow(r));
     });
 
     observer.observe(container, { childList: true, subtree: true });
   }
 
+  async function boot() {
+    await initialScan();
+    observeNewRows();
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot, { once: true });
+    document.addEventListener('DOMContentLoaded', () => {
+      boot();
+    }, { once: true });
   } else {
     boot();
   }
