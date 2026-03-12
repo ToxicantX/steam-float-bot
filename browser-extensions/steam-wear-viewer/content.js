@@ -100,7 +100,7 @@
       let sourceText = '';
       const started = Date.now();
 
-      while (Date.now() - started < 1600) {
+      while (Date.now() - started < 1200) {
         if (hoverLeaveByRow.get(rowId) === true) break;
 
         const payload = findPayloadForName(itemName);
@@ -121,7 +121,7 @@
         }
 
         // eslint-disable-next-line no-await-in-loop
-        await sleep(60);
+        await sleep(45);
       }
 
       if (typeof fv === 'number' && sourceText) {
@@ -147,7 +147,7 @@
             if (hoverLeaveByRow.get(rowId) !== true && !cache.has(rowId)) {
               resolveFloatByHover(row);
             }
-          }, 120);
+          }, 90);
         }
       }
     } finally {
@@ -173,7 +173,7 @@
       hoverLeaveByRow.set(rowId, false);
       const old = hoverTimerByRow.get(rowId);
       if (old) clearTimeout(old);
-      const t = setTimeout(() => resolveFloatByHover(row), 50);
+      const t = setTimeout(() => resolveFloatByHover(row), 30);
       hoverTimerByRow.set(rowId, t);
     }, { passive: true });
 
@@ -181,7 +181,7 @@
       if (!cache.has(rowId) && !inFlight.has(rowId)) {
         const old = hoverTimerByRow.get(rowId);
         if (old) clearTimeout(old);
-        const t = setTimeout(() => resolveFloatByHover(row), 80);
+        const t = setTimeout(() => resolveFloatByHover(row), 60);
         hoverTimerByRow.set(rowId, t);
       }
     }, { passive: true });
