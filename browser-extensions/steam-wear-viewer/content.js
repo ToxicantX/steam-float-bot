@@ -3,6 +3,7 @@
   const inFlight = new Set();
   const hoverTimerByRow = new Map();
   const hoverLeaveByRow = new Map();
+  const retryCountByRow = new Map();
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -103,10 +104,20 @@
         if (hoverLeaveByRow.get(rowId) === true) break;
 
         const payload = findPayloadForName(itemName);
-        if (payload && payload.sourceText && payload.sourceText !== baseline) {
-          fv = payload.floatValue;
-          sourceText = payload.sourceText;
-          break;
+        if (payload && payload.sourceText) {
+          // 前1.2秒优先等待“新内容”，避免吃到旧悬浮
+          if (Date.now() - started < 1200) {
+            if (payload.sourceText !== baseline) {
+              fv = payload.floatValue;
+              sourceText = payload.sourceText;
+              break;
+            }
+          } else {
+            // 超时后放宽：只要匹配当前名称且有 float 就接受
+            fv = payload.floatValue;
+            sourceText = payload.sourceText;
+            break;
+          }
         }
 
         // eslint-disable-next-line no-await-in-loop
@@ -114,6 +125,7 @@
       }
 
       if (typeof fv === 'number' && sourceText) {
+        retryCountByRow.set(rowId, 0);
         const prev = cache.get(rowId);
         cache.set(rowId, fv);
         if (prev == null || Math.abs(prev - fv) > 0.000001) {
@@ -122,9 +134,21 @@
           setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
         }
       } else if (cache.has(rowId)) {
+        retryCountByRow.set(rowId, 0);
         setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
       } else {
-        setBadge(row, '悬浮中，等待读取...', 'wear-ww');
+        const c = (retryCountByRow.get(rowId) || 0) + 1;
+        retryCountByRow.set(rowId, c);
+        setBadge(row, c <= 2 ? '悬浮中，等待读取...' : '继续悬浮，正在重试...', 'wear-ww');
+
+        // 悬浮未离开时自动重试，不需要移动鼠标
+        if (hoverLeaveByRow.get(rowId) !== true && c < 6) {
+          setTimeout(() => {
+            if (hoverLeaveByRow.get(rowId) !== true && !cache.has(rowId)) {
+              resolveFloatByHover(row);
+            }
+          }, 350);
+        }
       }
     } finally {
       inFlight.delete(rowId);
@@ -145,6 +169,7 @@
     const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
 
     trigger.addEventListener('mouseenter', () => {
+      retryCountByRow.set(rowId, 0);
       hoverLeaveByRow.set(rowId, false);
       const old = hoverTimerByRow.get(rowId);
       if (old) clearTimeout(old);
