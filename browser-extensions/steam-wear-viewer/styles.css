@@ -1,7 +1,7 @@
 .wear-badge {
   display: inline-block;
   margin-top: 4px;
-  margin-left: 2px;
+  margin-left: 0;
   padding: 1px 8px;
   border-radius: 999px;
   font-size: 11px;
