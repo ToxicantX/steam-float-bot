@@ -1,5 +1,13 @@
 (() => {
   const cache = new Map();
+  const queue = [];
+  const queued = new Set();
+  const processing = new Set();
+  let runnerOn = false;
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
 
   function setBadge(row, text, cls = 'wear-ft') {
     const nameBlock = row.querySelector('.market_listing_item_name_block');
@@ -35,9 +43,8 @@
   }
 
   function readFloatFromVisibleHover() {
-    // 只读取当前可见 hover 容器，避免把别的条目旧值读过来导致“重复”
     const candidates = [
-      ...document.querySelectorAll('.economy_item_hoverable, .hover_box, .item_desc_content, .inventory_iteminfo')
+      ...document.querySelectorAll('.hover_box:not([style*="display: none"]), .item_desc_content, .inventory_iteminfo')
     ];
 
     for (const el of candidates) {
@@ -52,13 +59,13 @@
     return null;
   }
 
-  async function waitForFloat(maxMs = 2400) {
+  async function waitForFloat(maxMs = 2600) {
     const start = Date.now();
     while (Date.now() - start < maxMs) {
       const fv = readFloatFromVisibleHover();
       if (typeof fv === 'number') return fv;
       // eslint-disable-next-line no-await-in-loop
-      await new Promise((r) => setTimeout(r, 120));
+      await sleep(130);
     }
     return null;
   }
@@ -66,29 +73,65 @@
   async function resolveRowFloat(row) {
     const rowId = row.id || '';
     if (!rowId) return;
+    if (processing.has(rowId)) return;
+    processing.add(rowId);
 
-    if (cache.has(rowId)) {
-      setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
-      return;
+    try {
+      if (cache.has(rowId)) {
+        setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
+        return;
+      }
+
+      setBadge(row, '自动读取中...', 'wear-ft');
+
+      const trigger =
+        row.querySelector('.market_listing_item_img') ||
+        row.querySelector('.market_listing_item_name') ||
+        row;
+
+      trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
+      trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+
+      const fv = await waitForFloat();
+
+      if (typeof fv === 'number') {
+        cache.set(rowId, fv);
+        setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+      } else {
+        setBadge(row, '未自动读到，悬浮可补抓', 'wear-ww');
+      }
+    } finally {
+      processing.delete(rowId);
     }
+  }
 
-    setBadge(row, '读取磨损中...', 'wear-ft');
+  function enqueue(row) {
+    const rowId = row?.id;
+    if (!rowId || queued.has(rowId)) return;
+    queued.add(rowId);
+    queue.push(row);
+    runQueue();
+  }
 
-    const trigger =
-      row.querySelector('.market_listing_item_img') ||
-      row.querySelector('.market_listing_item_name') ||
-      row;
+  async function runQueue() {
+    if (runnerOn) return;
+    runnerOn = true;
 
-    trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
-    trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+    try {
+      while (queue.length) {
+        const row = queue.shift();
+        const rowId = row?.id;
+        if (rowId) queued.delete(rowId);
+        if (!row || !document.contains(row)) continue;
 
-    const fv = await waitForFloat();
-
-    if (typeof fv === 'number') {
-      cache.set(rowId, fv);
-      setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
-    } else {
-      setBadge(row, '悬浮图片后自动读取', 'wear-ww');
+        // eslint-disable-next-line no-await-in-loop
+        await resolveRowFloat(row);
+        // 间隔一点，避免页面卡顿
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(180);
+      }
+    } finally {
+      runnerOn = false;
     }
   }
 
@@ -96,16 +139,17 @@
     if (!row || row.dataset.floatBound === '1') return;
     row.dataset.floatBound = '1';
 
-    setBadge(row, '悬浮图片后自动读取', 'wear-ww');
+    setBadge(row, '等待自动读取...', 'wear-ww');
+    enqueue(row);
 
     const trigger =
       row.querySelector('.market_listing_item_img') ||
       row.querySelector('.market_listing_item_name') ||
       row;
 
+    // 手动悬浮可立即重试
     const handler = () => resolveRowFloat(row);
     trigger.addEventListener('mouseenter', handler, { passive: true });
-    trigger.addEventListener('mousemove', handler, { passive: true });
   }
 
   function bindAll(root = document) {
