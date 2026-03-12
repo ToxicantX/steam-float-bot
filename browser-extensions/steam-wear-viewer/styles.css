@@ -1,0 +1,17 @@
+.wear-badge {
+  display: inline-block;
+  margin-top: 4px;
+  margin-left: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.wear-fn { background: #2ecc71; }
+.wear-mw { background: #1abc9c; }
+.wear-ft { background: #f1c40f; color: #1f2937; }
+.wear-ww { background: #e67e22; }
+.wear-bs { background: #e74c3c; }
