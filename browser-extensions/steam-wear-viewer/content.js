@@ -119,10 +119,13 @@
       }
 
       if (typeof fv === 'number' && sourceText) {
+        row.dataset.floatArmed = '0';
         cache.set(rowId, fv);
         setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
       } else {
-        setBadge(row, '未读到，悬浮后再点', 'wear-bs');
+        // 点一次后进入 armed 状态：后续只要悬浮，不用再点第二次
+        row.dataset.floatArmed = '1';
+        setBadge(row, '请悬浮图片，自动完成读取', 'wear-ww');
       }
     } finally {
       inFlight.delete(rowId);
@@ -148,9 +151,17 @@
       fresh.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        row.dataset.floatArmed = '1';
         readFloatForRow(row);
       });
     }
+
+    const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
+    trigger.addEventListener('mouseenter', () => {
+      if (row.dataset.floatArmed === '1' && !cache.has(rowId)) {
+        readFloatForRow(row);
+      }
+    }, { passive: true });
   }
 
   function bindAll(root = document) {
