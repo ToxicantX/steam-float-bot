@@ -29,11 +29,11 @@
     const target = normalizeName(itemName);
 
     const cached = payloadCacheByName.get(target);
-    if (cached && Date.now() - cached.ts < 3000) return cached.payload;
+    if (cached && Date.now() - cached.ts < 800) return cached.payload;
 
     // 优先扫描 hover 相关容器（更快）
     const fastScopes = [
-      ...document.querySelectorAll('.hover_box, .item_desc_content, .inventory_iteminfo, [class*="hover"], [class*="iteminfo"]')
+      ...document.querySelectorAll('.hover_box, .item_desc_content, .inventory_iteminfo')
     ];
 
     const scanNodes = (scopes) => {
