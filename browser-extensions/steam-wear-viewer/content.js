@@ -117,14 +117,22 @@
   }
 
   function bindRow(row) {
-    if (!row || row.dataset.floatBound === '1') return;
-    row.dataset.floatBound = '1';
+    if (!row) return;
+
+    const rowId = row.id || '';
+    if (!rowId) return;
+
+    // 分页/筛选时 Steam 可能复用同一个 row 元素并改 id，需按 id 重新绑定
+    if (row.dataset.floatBoundId === rowId) return;
+    row.dataset.floatBoundId = rowId;
 
     setBadge(row, '点击获取磨损', 'wear-ww');
 
     const badge = ensureBadge(row);
     if (badge) {
-      badge.addEventListener('click', (e) => {
+      const fresh = badge.cloneNode(true);
+      badge.replaceWith(fresh);
+      fresh.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         readFloatForRow(row);
@@ -140,6 +148,7 @@
     const container = document.getElementById('searchResultsRows');
     if (!container) return;
 
+    let t = null;
     const observer = new MutationObserver((mutations) => {
       for (const m of mutations) {
         m.addedNodes.forEach((n) => {
@@ -148,6 +157,10 @@
           n.querySelectorAll?.('.market_listing_row[id^="listing_"]').forEach(bindRow);
         });
       }
+
+      // 有些翻页是复用节点+改内容，addedNodes 不完整，补一次节流全量绑定
+      if (t) clearTimeout(t);
+      t = setTimeout(() => bindAll(container), 120);
     });
 
     observer.observe(container, { childList: true, subtree: true });
