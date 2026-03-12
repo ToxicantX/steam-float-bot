@@ -7,16 +7,6 @@
     { en: 'Battle-Scarred', zh: '战痕累累', short: 'BS', color: 'bs' }
   ];
 
-  function ensureStatusPill() {
-    if (document.getElementById('wear-plugin-status')) return;
-    const pill = document.createElement('div');
-    pill.id = 'wear-plugin-status';
-    pill.textContent = '磨损插件已运行';
-    pill.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;padding:6px 10px;border-radius:999px;background:#111827;color:#fff;font-size:12px;opacity:.9;';
-    document.body.appendChild(pill);
-    setTimeout(() => pill.remove(), 3000);
-  }
-
   function detectWear(text) {
     if (!text) return null;
     for (const wear of WEAR_MAP) {
@@ -34,8 +24,8 @@
     return null;
   }
 
-  function enhanceRow(row) {
-    if (!row) return;
+  function upsertBadge(row) {
+    if (!row || row.dataset.wearDone === '1') return;
 
     const nameBlock = row.querySelector('.market_listing_item_name_block');
     const nameEl = row.querySelector('.market_listing_item_name');
@@ -45,46 +35,68 @@
     const fullName = (nameEl.textContent || '').trim();
     const wear = detectWear(fullName);
 
-    const oldBadge = row.querySelector('.wear-badge');
+    const oldBadge = row.querySelector('.wear-badge-wrap');
     if (oldBadge) oldBadge.remove();
 
-    if (!wear) return;
+    if (wear) {
+      const badgeWrap = document.createElement('div');
+      badgeWrap.className = 'wear-badge-wrap';
 
-    const badgeWrap = document.createElement('div');
-    badgeWrap.className = 'wear-badge-wrap';
+      const badge = document.createElement('span');
+      badge.className = `wear-badge wear-${wear.color}`;
+      badge.textContent = `${wear.short} · ${wear.zh}`;
+      badge.title = `${wear.en} (${wear.zh})`;
 
-    const badge = document.createElement('span');
-    badge.className = `wear-badge wear-${wear.color}`;
-    badge.textContent = `${wear.short} · ${wear.zh}`;
-    badge.title = `${wear.en} (${wear.zh})`;
+      badgeWrap.appendChild(badge);
 
-    badgeWrap.appendChild(badge);
-
-    if (detailsEl && detailsEl.parentElement === nameBlock) {
-      nameBlock.insertBefore(badgeWrap, detailsEl);
-    } else {
-      nameEl.insertAdjacentElement('afterend', badgeWrap);
+      if (detailsEl && detailsEl.parentElement === nameBlock) {
+        nameBlock.insertBefore(badgeWrap, detailsEl);
+      } else {
+        nameEl.insertAdjacentElement('afterend', badgeWrap);
+      }
     }
+
+    row.dataset.wearDone = '1';
   }
 
-  function scan() {
+  function processRoot(root) {
+    if (!root) return;
+
+    if (root.matches?.('.market_listing_row[id^="listing_"]')) {
+      upsertBadge(root);
+      return;
+    }
+
+    root
+      .querySelectorAll?.('.market_listing_row[id^="listing_"]')
+      .forEach(upsertBadge);
+  }
+
+  function initialScan() {
     document
       .querySelectorAll('.market_listing_row[id^="listing_"]')
-      .forEach(enhanceRow);
+      .forEach(upsertBadge);
   }
 
-  const observer = new MutationObserver(() => scan());
-
   function boot() {
-    ensureStatusPill();
-    scan();
-    if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
-    }
+    initialScan();
+
+    const container = document.getElementById('searchResultsRows');
+    if (!container) return;
+
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        m.addedNodes.forEach((n) => {
+          if (n.nodeType === 1) processRoot(n);
+        });
+      }
+    });
+
+    observer.observe(container, { childList: true, subtree: true });
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
   } else {
     boot();
   }
