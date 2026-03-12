@@ -100,13 +100,13 @@
       let sourceText = '';
       const started = Date.now();
 
-      while (Date.now() - started < 3200) {
+      while (Date.now() - started < 2200) {
         if (hoverLeaveByRow.get(rowId) === true) break;
 
         const payload = findPayloadForName(itemName);
         if (payload && payload.sourceText) {
-          // 前1.2秒优先等待“新内容”，避免吃到旧悬浮
-          if (Date.now() - started < 1200) {
+          // 前0.5秒优先等待“新内容”，避免吃到旧悬浮
+          if (Date.now() - started < 500) {
             if (payload.sourceText !== baseline) {
               fv = payload.floatValue;
               sourceText = payload.sourceText;
@@ -121,7 +121,7 @@
         }
 
         // eslint-disable-next-line no-await-in-loop
-        await sleep(120);
+        await sleep(80);
       }
 
       if (typeof fv === 'number' && sourceText) {
@@ -147,7 +147,7 @@
             if (hoverLeaveByRow.get(rowId) !== true && !cache.has(rowId)) {
               resolveFloatByHover(row);
             }
-          }, 350);
+          }, 180);
         }
       }
     } finally {
@@ -173,7 +173,7 @@
       hoverLeaveByRow.set(rowId, false);
       const old = hoverTimerByRow.get(rowId);
       if (old) clearTimeout(old);
-      const t = setTimeout(() => resolveFloatByHover(row), 180);
+      const t = setTimeout(() => resolveFloatByHover(row), 90);
       hoverTimerByRow.set(rowId, t);
     }, { passive: true });
 
@@ -181,7 +181,7 @@
       if (!cache.has(rowId) && !inFlight.has(rowId)) {
         const old = hoverTimerByRow.get(rowId);
         if (old) clearTimeout(old);
-        const t = setTimeout(() => resolveFloatByHover(row), 220);
+        const t = setTimeout(() => resolveFloatByHover(row), 120);
         hoverTimerByRow.set(rowId, t);
       }
     }, { passive: true });
