@@ -31,19 +31,15 @@
   }
 
   function extractFloat(text) {
-    const m = text.match(/(?:磨损率|Float)\s*[:：]\s*([0-1](?:\.\d+)?)/i);
+    const m = text.match(/(?:磨损率|Float(?: Value)?|Wear(?: Rating)?)\s*[:：]\s*([0-1](?:\.\d+)?)/i);
     return m ? Number(m[1]) : null;
   }
 
-  function getVisibleHoverText() {
-    const nodes = document.querySelectorAll('.hover_box, .item_desc_content, .inventory_iteminfo');
-    for (const el of nodes) {
-      const st = getComputedStyle(el);
-      if (st.display === 'none' || st.visibility === 'hidden') continue;
-      const t = (el.textContent || '').trim();
-      if (t.length > 10) return t;
-    }
-    return '';
+  function getVisibleFloatFromPage() {
+    // Steam 新版悬浮卡片 class 名会变化，直接从当前可见文本里提取更稳
+    const text = (document.body?.innerText || '').trim();
+    if (!text) return null;
+    return extractFloat(text);
   }
 
   async function resolveRowFloat(row) {
@@ -57,28 +53,21 @@
 
     inFlight.add(rowId);
     try {
-      const name = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
       const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
 
       setBadge(row, '读取磨损中...', 'wear-ft');
 
-      trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
+      // 用户真实悬浮时会触发，这里补一个 move 促进卡片刷新
       trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
 
       let fv = null;
       const start = Date.now();
-      while (Date.now() - start < 2600) {
-        const text = getVisibleHoverText();
-        // 关键：必须匹配当前行名称，防止把上一条/别条的悬浮值写进来
-        if (text && name && text.includes(name)) {
-          fv = extractFloat(text);
-          if (typeof fv === 'number' && Number.isFinite(fv)) break;
-        }
+      while (Date.now() - start < 3200) {
+        fv = getVisibleFloatFromPage();
+        if (typeof fv === 'number' && Number.isFinite(fv)) break;
         // eslint-disable-next-line no-await-in-loop
         await sleep(120);
       }
-
-      trigger.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
 
       if (typeof fv === 'number') {
         cache.set(rowId, fv);
