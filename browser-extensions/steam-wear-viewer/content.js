@@ -1,6 +1,7 @@
 (() => {
   const cache = new Map();
   const inFlight = new Set();
+  const activeTokenByRow = new Map();
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -74,31 +75,41 @@
 
   async function resolveRowFloat(row) {
     const rowId = row.id || '';
-    if (!rowId || inFlight.has(rowId)) return;
+    if (!rowId) return;
 
     if (cache.has(rowId)) {
       setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
       return;
     }
 
+    // 每次触发都刷新 token，旧请求返回时会被丢弃，防止“串到下一行”
+    const token = `${Date.now()}-${Math.random()}`;
+    activeTokenByRow.set(rowId, token);
+
+    if (inFlight.has(rowId)) return;
     inFlight.add(rowId);
+
     try {
       const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
       const itemName = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
 
       setBadge(row, '读取磨损中...', 'wear-ft');
 
-      // 用户真实悬浮时会触发，这里补一个 move 促进卡片刷新
       trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
 
       let fv = null;
       const start = Date.now();
       while (Date.now() - start < 3200) {
+        // 如果中途有更新触发，这次读取作废
+        if (activeTokenByRow.get(rowId) !== token) return;
+
         fv = getVisibleFloatForName(itemName);
         if (typeof fv === 'number' && Number.isFinite(fv)) break;
         // eslint-disable-next-line no-await-in-loop
         await sleep(120);
       }
+
+      if (activeTokenByRow.get(rowId) !== token) return;
 
       if (typeof fv === 'number') {
         cache.set(rowId, fv);
