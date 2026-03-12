@@ -45,11 +45,9 @@
       .trim();
   }
 
-  function getVisibleFloatForName(itemName) {
+  function getVisiblePayloadForName(itemName) {
     const target = normalizeName(itemName);
-    const candidates = [
-      ...document.querySelectorAll('div, span')
-    ];
+    const candidates = [...document.querySelectorAll('div, span')];
 
     for (const el of candidates) {
       const st = getComputedStyle(el);
@@ -62,13 +60,17 @@
       if (target && !text.includes(target)) continue;
 
       const fv = extractFloat(text);
-      if (typeof fv === 'number' && Number.isFinite(fv)) return fv;
+      if (typeof fv === 'number' && Number.isFinite(fv)) {
+        return { floatValue: fv, sourceText: text };
+      }
 
       // 有些页面会把名称和磨损分到相邻节点，向上找容器再试
       const parentText = (el.parentElement?.textContent || '').trim();
       if (parentText && (!target || parentText.includes(target))) {
         const pf = extractFloat(parentText);
-        if (typeof pf === 'number' && Number.isFinite(pf)) return pf;
+        if (typeof pf === 'number' && Number.isFinite(pf)) {
+          return { floatValue: pf, sourceText: parentText };
+        }
       }
     }
 
@@ -97,17 +99,25 @@
 
       setBadge(row, '读取磨损中...', 'wear-ft');
 
+      // 记录进入该行前的可见悬浮文本，避免把上一行旧值复用过来
+      const baseline = getVisiblePayloadForName(itemName)?.sourceText || '';
       trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
 
       let fv = null;
+      let payloadText = '';
       const start = Date.now();
       while (Date.now() - start < 3200) {
         // 如果中途有更新触发，或鼠标已不在该行，这次读取作废
         if (activeTokenByRow.get(rowId) !== token) return;
         if (currentHoverRowId !== rowId) return;
 
-        fv = getVisibleFloatForName(itemName);
-        if (typeof fv === 'number' && Number.isFinite(fv)) break;
+        const payload = getVisiblePayloadForName(itemName);
+        if (payload && payload.sourceText && payload.sourceText !== baseline) {
+          fv = payload.floatValue;
+          payloadText = payload.sourceText;
+          break;
+        }
+
         // eslint-disable-next-line no-await-in-loop
         await sleep(120);
       }
@@ -115,7 +125,7 @@
       if (activeTokenByRow.get(rowId) !== token) return;
       if (currentHoverRowId !== rowId) return;
 
-      if (typeof fv === 'number') {
+      if (typeof fv === 'number' && payloadText) {
         cache.set(rowId, fv);
         setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
       } else {
