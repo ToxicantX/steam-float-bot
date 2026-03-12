@@ -1,36 +1,9 @@
 (() => {
   const cache = new Map();
-  const hoverTimerByRow = new Map();
-
-  let currentHoverRowId = null;
-  let activeTask = null;
+  const inFlight = new Set();
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
-  }
-
-  function setBadge(row, text, cls = 'wear-ft') {
-    const nameBlock = row.querySelector('.market_listing_item_name_block');
-    const nameEl = row.querySelector('.market_listing_item_name');
-    const detailsEl = row.querySelector('.market_listing_row_details');
-    if (!nameBlock || !nameEl) return;
-
-    let wrap = row.querySelector('.wear-badge-wrap');
-    if (!wrap) {
-      wrap = document.createElement('div');
-      wrap.className = 'wear-badge-wrap';
-      if (detailsEl && detailsEl.parentElement === nameBlock) nameBlock.insertBefore(wrap, detailsEl);
-      else nameEl.insertAdjacentElement('afterend', wrap);
-    }
-
-    let badge = wrap.querySelector('.wear-badge');
-    if (!badge) {
-      badge = document.createElement('span');
-      wrap.appendChild(badge);
-    }
-
-    badge.className = `wear-badge ${cls}`;
-    badge.textContent = text;
   }
 
   function extractFloat(text) {
@@ -45,122 +18,118 @@
       .trim();
   }
 
-  function getVisiblePayloadForName(itemName) {
+  function findFloatForName(itemName) {
     const target = normalizeName(itemName);
-    const candidates = [...document.querySelectorAll('div, span')];
+    const nodes = [...document.querySelectorAll('div, span')];
 
-    for (const el of candidates) {
+    for (const el of nodes) {
       const st = getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden') continue;
 
       const text = (el.textContent || '').trim();
-      if (!text || text.length < 6 || text.length > 500) continue;
+      if (!text || text.length < 6 || text.length > 600) continue;
       if (target && !text.includes(target)) continue;
 
       const fv = extractFloat(text);
-      if (typeof fv === 'number' && Number.isFinite(fv)) {
-        return { floatValue: fv, sourceText: text };
-      }
+      if (typeof fv === 'number' && Number.isFinite(fv)) return fv;
 
-      const parentText = (el.parentElement?.textContent || '').trim();
-      if (parentText && (!target || parentText.includes(target))) {
-        const pf = extractFloat(parentText);
-        if (typeof pf === 'number' && Number.isFinite(pf)) {
-          return { floatValue: pf, sourceText: parentText };
-        }
+      const p = (el.parentElement?.textContent || '').trim();
+      if (p && (!target || p.includes(target))) {
+        const pf = extractFloat(p);
+        if (typeof pf === 'number' && Number.isFinite(pf)) return pf;
       }
     }
+
     return null;
   }
 
-  async function resolveRowFloatSingle(row) {
+  function ensureBadge(row) {
+    const nameBlock = row.querySelector('.market_listing_item_name_block');
+    const nameEl = row.querySelector('.market_listing_item_name');
+    const detailsEl = row.querySelector('.market_listing_row_details');
+    if (!nameBlock || !nameEl) return null;
+
+    let wrap = row.querySelector('.wear-badge-wrap');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'wear-badge-wrap';
+      if (detailsEl && detailsEl.parentElement === nameBlock) nameBlock.insertBefore(wrap, detailsEl);
+      else nameEl.insertAdjacentElement('afterend', wrap);
+    }
+
+    let badge = wrap.querySelector('.wear-badge');
+    if (!badge) {
+      badge = document.createElement('button');
+      badge.type = 'button';
+      badge.className = 'wear-badge wear-ww';
+      badge.style.cursor = 'pointer';
+      wrap.appendChild(badge);
+    }
+
+    return badge;
+  }
+
+  function setBadge(row, text, cls = 'wear-ww') {
+    const badge = ensureBadge(row);
+    if (!badge) return;
+    badge.className = `wear-badge ${cls}`;
+    badge.textContent = text;
+  }
+
+  async function readFloatForRow(row) {
     const rowId = row.id || '';
     if (!rowId) return;
+    if (inFlight.has(rowId)) return;
 
     if (cache.has(rowId)) {
       setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
       return;
     }
 
-    const itemName = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
-    const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
-
-    setBadge(row, '读取磨损中...', 'wear-ft');
-
-    const baseline = getVisiblePayloadForName(itemName)?.sourceText || '';
-    trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
-
-    let fv = null;
-    let payloadText = '';
-    const start = Date.now();
-
-    while (Date.now() - start < 3200) {
-      if (currentHoverRowId !== rowId) {
-        setBadge(row, '悬浮约0.3秒自动读取', 'wear-ww');
-        return;
-      }
-
-      const payload = getVisiblePayloadForName(itemName);
-      if (payload && payload.sourceText && payload.sourceText !== baseline) {
-        fv = payload.floatValue;
-        payloadText = payload.sourceText;
-        break;
-      }
-
-      // eslint-disable-next-line no-await-in-loop
-      await sleep(120);
-    }
-
-    if (typeof fv === 'number' && payloadText) {
-      cache.set(rowId, fv);
-      setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
-    } else {
-      setBadge(row, '读取失败（悬浮后重试）', 'wear-bs');
-    }
-  }
-
-  async function startTask(row) {
-    if (!row) return;
-    const rowId = row.id || '';
-    if (!rowId) return;
-
-    // 同时只跑一个任务，避免串值
-    if (activeTask) return;
-
-    activeTask = rowId;
+    inFlight.add(rowId);
     try {
-      await resolveRowFloatSingle(row);
+      const name = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
+      const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
+
+      setBadge(row, '读取磨损中...', 'wear-ft');
+
+      // 用户点击后再辅助触发一次 move
+      trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+
+      let fv = null;
+      const start = Date.now();
+      while (Date.now() - start < 3500) {
+        fv = findFloatForName(name);
+        if (typeof fv === 'number' && Number.isFinite(fv)) break;
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(120);
+      }
+
+      if (typeof fv === 'number') {
+        cache.set(rowId, fv);
+        setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+      } else {
+        setBadge(row, '未读到，悬浮后再点', 'wear-bs');
+      }
     } finally {
-      activeTask = null;
+      inFlight.delete(rowId);
     }
   }
 
   function bindRow(row) {
     if (!row || row.dataset.floatBound === '1') return;
     row.dataset.floatBound = '1';
-    setBadge(row, '悬浮约0.3秒自动读取', 'wear-ww');
 
-    const rowId = row.id || '';
-    const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
+    setBadge(row, '点击获取磨损', 'wear-ww');
 
-    trigger.addEventListener('mouseenter', () => {
-      currentHoverRowId = rowId;
-      const old = hoverTimerByRow.get(rowId);
-      if (old) clearTimeout(old);
-
-      const t = setTimeout(() => {
-        if (currentHoverRowId === rowId) startTask(row);
-      }, 280);
-
-      hoverTimerByRow.set(rowId, t);
-    }, { passive: true });
-
-    trigger.addEventListener('mouseleave', () => {
-      const old = hoverTimerByRow.get(rowId);
-      if (old) clearTimeout(old);
-      hoverTimerByRow.delete(rowId);
-      if (currentHoverRowId === rowId) currentHoverRowId = null;
-    }, { passive: true });
+    const badge = ensureBadge(row);
+    if (badge) {
+      badge.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        readFloatForRow(row);
+      });
+    }
   }
 
   function bindAll(root = document) {
