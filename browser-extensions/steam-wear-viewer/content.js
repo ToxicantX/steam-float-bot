@@ -1,6 +1,8 @@
 (() => {
   const cache = new Map();
   const inFlight = new Set();
+  const hoverTimerByRow = new Map();
+  const hoverLeaveByRow = new Map();
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -27,7 +29,7 @@
       if (st.display === 'none' || st.visibility === 'hidden') continue;
 
       const text = (el.textContent || '').trim();
-      if (!text || text.length < 6 || text.length > 600) continue;
+      if (!text || text.length < 6 || text.length > 800) continue;
       if (target && !text.includes(target)) continue;
 
       const fv = extractFloat(text);
@@ -63,10 +65,8 @@
 
     let badge = wrap.querySelector('.wear-badge');
     if (!badge) {
-      badge = document.createElement('button');
-      badge.type = 'button';
+      badge = document.createElement('span');
       badge.className = 'wear-badge wear-ww';
-      badge.style.cursor = 'pointer';
       wrap.appendChild(badge);
     }
 
@@ -80,52 +80,51 @@
     badge.textContent = text;
   }
 
-  async function readFloatForRow(row) {
+  async function resolveFloatByHover(row) {
     const rowId = row.id || '';
-    if (!rowId) return;
-    if (inFlight.has(rowId)) return;
-
-    if (cache.has(rowId)) {
-      setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
-      return;
-    }
+    if (!rowId || inFlight.has(rowId)) return;
 
     inFlight.add(rowId);
     try {
-      const name = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
+      const itemName = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
       const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
 
+      const baseline = findPayloadForName(itemName)?.sourceText || '';
       setBadge(row, '读取磨损中...', 'wear-ft');
 
-      // 记录点击前可见内容，防止误用上一条悬浮值
-      const baseline = findPayloadForName(name)?.sourceText || '';
-
-      // 点击后主动触发当前条目的 hover 更新
       trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
       trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
 
       let fv = null;
       let sourceText = '';
-      const start = Date.now();
-      while (Date.now() - start < 3500) {
-        const payload = findPayloadForName(name);
+      const started = Date.now();
+
+      while (Date.now() - started < 3200) {
+        if (hoverLeaveByRow.get(rowId) === true) break;
+
+        const payload = findPayloadForName(itemName);
         if (payload && payload.sourceText && payload.sourceText !== baseline) {
           fv = payload.floatValue;
           sourceText = payload.sourceText;
           break;
         }
+
         // eslint-disable-next-line no-await-in-loop
         await sleep(120);
       }
 
       if (typeof fv === 'number' && sourceText) {
-        row.dataset.floatArmed = '0';
+        const prev = cache.get(rowId);
         cache.set(rowId, fv);
-        setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+        if (prev == null || Math.abs(prev - fv) > 0.000001) {
+          setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+        } else {
+          setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
+        }
+      } else if (cache.has(rowId)) {
+        setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
       } else {
-        // 点一次后进入 armed 状态：后续只要悬浮，不用再点第二次
-        row.dataset.floatArmed = '1';
-        setBadge(row, '请悬浮图片，自动完成读取', 'wear-ww');
+        setBadge(row, '悬浮中，等待读取...', 'wear-ww');
       }
     } finally {
       inFlight.delete(rowId);
@@ -134,33 +133,40 @@
 
   function bindRow(row) {
     if (!row) return;
-
     const rowId = row.id || '';
     if (!rowId) return;
 
-    // 分页/筛选时 Steam 可能复用同一个 row 元素并改 id，需按 id 重新绑定
     if (row.dataset.floatBoundId === rowId) return;
     row.dataset.floatBoundId = rowId;
 
-    setBadge(row, '点击获取磨损', 'wear-ww');
-
-    const badge = ensureBadge(row);
-    if (badge) {
-      const fresh = badge.cloneNode(true);
-      badge.replaceWith(fresh);
-      fresh.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        row.dataset.floatArmed = '1';
-        readFloatForRow(row);
-      });
-    }
+    if (cache.has(rowId)) setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
+    else setBadge(row, '悬浮自动读取磨损', 'wear-ww');
 
     const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
+
     trigger.addEventListener('mouseenter', () => {
-      if (row.dataset.floatArmed === '1' && !cache.has(rowId)) {
-        readFloatForRow(row);
+      hoverLeaveByRow.set(rowId, false);
+      const old = hoverTimerByRow.get(rowId);
+      if (old) clearTimeout(old);
+      const t = setTimeout(() => resolveFloatByHover(row), 180);
+      hoverTimerByRow.set(rowId, t);
+    }, { passive: true });
+
+    trigger.addEventListener('mousemove', () => {
+      if (!cache.has(rowId) && !inFlight.has(rowId)) {
+        const old = hoverTimerByRow.get(rowId);
+        if (old) clearTimeout(old);
+        const t = setTimeout(() => resolveFloatByHover(row), 220);
+        hoverTimerByRow.set(rowId, t);
       }
+    }, { passive: true });
+
+    trigger.addEventListener('mouseleave', () => {
+      hoverLeaveByRow.set(rowId, true);
+      const old = hoverTimerByRow.get(rowId);
+      if (old) clearTimeout(old);
+      hoverTimerByRow.delete(rowId);
+      if (!cache.has(rowId)) setBadge(row, '悬浮自动读取磨损', 'wear-ww');
     }, { passive: true });
   }
 
@@ -182,7 +188,6 @@
         });
       }
 
-      // 有些翻页是复用节点+改内容，addedNodes 不完整，补一次节流全量绑定
       if (t) clearTimeout(t);
       t = setTimeout(() => bindAll(container), 120);
     });
