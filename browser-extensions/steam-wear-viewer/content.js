@@ -50,15 +50,20 @@
 
     if (!wear) return;
 
-    const badge = document.createElement('div');
+    const badgeWrap = document.createElement('div');
+    badgeWrap.className = 'wear-badge-wrap';
+
+    const badge = document.createElement('span');
     badge.className = `wear-badge wear-${wear.color}`;
     badge.textContent = `${wear.short} · ${wear.zh}`;
     badge.title = `${wear.en} (${wear.zh})`;
 
+    badgeWrap.appendChild(badge);
+
     if (detailsEl && detailsEl.parentElement === nameBlock) {
-      nameBlock.insertBefore(badge, detailsEl);
+      nameBlock.insertBefore(badgeWrap, detailsEl);
     } else {
-      nameEl.insertAdjacentElement('afterend', badge);
+      nameEl.insertAdjacentElement('afterend', badgeWrap);
     }
   }
 

@@ -1,8 +1,11 @@
+.wear-badge-wrap {
+  display: block !important;
+  margin: 4px 0 2px 0;
+  clear: both;
+}
+
 .wear-badge {
   display: inline-block !important;
-  margin-top: 4px;
-  margin-bottom: 2px;
-  margin-left: 0;
   padding: 1px 8px;
   border-radius: 999px;
   font-size: 11px;
