@@ -1,81 +1,89 @@
 (() => {
-  const WEAR_MAP = [
-    { en: 'Factory New', zh: '崭新出厂', short: 'FN', color: 'fn' },
-    { en: 'Minimal Wear', zh: '略有磨损', short: 'MW', color: 'mw' },
-    { en: 'Field-Tested', zh: '久经沙场', short: 'FT', color: 'ft' },
-    { en: 'Well-Worn', zh: '破损不堪', short: 'WW', color: 'ww' },
-    { en: 'Battle-Scarred', zh: '战痕累累', short: 'BS', color: 'bs' }
-  ];
-
-  function detectWear(text) {
-    if (!text) return null;
-    for (const wear of WEAR_MAP) {
-      if (
-        text.includes(`(${wear.en})`) ||
-        text.includes(`（${wear.en}）`) ||
-        text.includes(wear.en) ||
-        text.includes(`(${wear.zh})`) ||
-        text.includes(`（${wear.zh}）`) ||
-        text.includes(wear.zh)
-      ) {
-        return wear;
-      }
-    }
-    return null;
+  function findInspectLink(row) {
+    return row.querySelector('.market_listing_row_action a[href^="steam://rungame/"]')?.getAttribute('href') || null;
   }
 
-  function upsertBadge(row) {
-    if (!row || row.dataset.wearDone === '1') return;
-
+  function ensureBadge(row) {
     const nameBlock = row.querySelector('.market_listing_item_name_block');
     const nameEl = row.querySelector('.market_listing_item_name');
     const detailsEl = row.querySelector('.market_listing_row_details');
-    if (!nameBlock || !nameEl) return;
+    if (!nameBlock || !nameEl) return null;
 
-    const fullName = (nameEl.textContent || '').trim();
-    const wear = detectWear(fullName);
-
-    const oldBadge = row.querySelector('.wear-badge-wrap');
-    if (oldBadge) oldBadge.remove();
-
-    if (wear) {
-      const badgeWrap = document.createElement('div');
-      badgeWrap.className = 'wear-badge-wrap';
-
+    let wrap = row.querySelector('.wear-badge-wrap');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'wear-badge-wrap';
       const badge = document.createElement('span');
-      badge.className = `wear-badge wear-${wear.color}`;
-      badge.textContent = `${wear.short} · ${wear.zh}`;
-      badge.title = `${wear.en} (${wear.zh})`;
-
-      badgeWrap.appendChild(badge);
+      badge.className = 'wear-badge wear-ft';
+      badge.textContent = '磨损获取中...';
+      wrap.appendChild(badge);
 
       if (detailsEl && detailsEl.parentElement === nameBlock) {
-        nameBlock.insertBefore(badgeWrap, detailsEl);
+        nameBlock.insertBefore(wrap, detailsEl);
       } else {
-        nameEl.insertAdjacentElement('afterend', badgeWrap);
+        nameEl.insertAdjacentElement('afterend', wrap);
       }
     }
 
-    row.dataset.wearDone = '1';
+    return wrap.querySelector('.wear-badge');
+  }
+
+  function setBadge(row, text, cls = 'wear-ft') {
+    const badge = ensureBadge(row);
+    if (!badge) return;
+    badge.className = `wear-badge ${cls}`;
+    badge.textContent = text;
+  }
+
+  function formatFloat(value) {
+    return Number(value).toFixed(5);
+  }
+
+  async function processRow(row) {
+    if (!row || row.dataset.floatDone === '1') return;
+    row.dataset.floatDone = '1';
+
+    const inspectLink = findInspectLink(row);
+    if (!inspectLink) {
+      setBadge(row, '无检视链接', 'wear-ww');
+      return;
+    }
+
+    setBadge(row, '磨损获取中...', 'wear-ft');
+
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: 'GET_FLOAT',
+        inspectLink
+      });
+
+      if (result?.ok && typeof result.floatValue === 'number') {
+        setBadge(row, `磨损 ${formatFloat(result.floatValue)}`, 'wear-fn');
+      } else {
+        setBadge(row, '磨损获取失败', 'wear-bs');
+      }
+    } catch {
+      setBadge(row, '磨损获取失败', 'wear-bs');
+    }
   }
 
   function processRoot(root) {
     if (!root) return;
 
     if (root.matches?.('.market_listing_row[id^="listing_"]')) {
-      upsertBadge(root);
+      processRow(root);
       return;
     }
 
     root
       .querySelectorAll?.('.market_listing_row[id^="listing_"]')
-      .forEach(upsertBadge);
+      .forEach(processRow);
   }
 
   function initialScan() {
     document
       .querySelectorAll('.market_listing_row[id^="listing_"]')
-      .forEach(upsertBadge);
+      .forEach(processRow);
   }
 
   function boot() {
