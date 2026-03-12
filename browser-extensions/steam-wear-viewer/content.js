@@ -35,11 +35,41 @@
     return m ? Number(m[1]) : null;
   }
 
-  function getVisibleFloatFromPage() {
-    // Steam 新版悬浮卡片 class 名会变化，直接从当前可见文本里提取更稳
-    const text = (document.body?.innerText || '').trim();
-    if (!text) return null;
-    return extractFloat(text);
+  function normalizeName(name) {
+    return (name || '')
+      .replace(/\s+/g, ' ')
+      .replace(/[（(].*?[）)]/g, '')
+      .trim();
+  }
+
+  function getVisibleFloatForName(itemName) {
+    const target = normalizeName(itemName);
+    const candidates = [
+      ...document.querySelectorAll('div, span')
+    ];
+
+    for (const el of candidates) {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') continue;
+
+      const text = (el.textContent || '').trim();
+      if (!text || text.length < 6 || text.length > 500) continue;
+
+      // 必须是当前悬浮条目的信息，避免把上一条的值重复写入
+      if (target && !text.includes(target)) continue;
+
+      const fv = extractFloat(text);
+      if (typeof fv === 'number' && Number.isFinite(fv)) return fv;
+
+      // 有些页面会把名称和磨损分到相邻节点，向上找容器再试
+      const parentText = (el.parentElement?.textContent || '').trim();
+      if (parentText && (!target || parentText.includes(target))) {
+        const pf = extractFloat(parentText);
+        if (typeof pf === 'number' && Number.isFinite(pf)) return pf;
+      }
+    }
+
+    return null;
   }
 
   async function resolveRowFloat(row) {
@@ -54,6 +84,7 @@
     inFlight.add(rowId);
     try {
       const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
+      const itemName = (row.querySelector('.market_listing_item_name')?.textContent || '').trim();
 
       setBadge(row, '读取磨损中...', 'wear-ft');
 
@@ -63,7 +94,7 @@
       let fv = null;
       const start = Date.now();
       while (Date.now() - start < 3200) {
-        fv = getVisibleFloatFromPage();
+        fv = getVisibleFloatForName(itemName);
         if (typeof fv === 'number' && Number.isFinite(fv)) break;
         // eslint-disable-next-line no-await-in-loop
         await sleep(120);
