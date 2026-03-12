@@ -7,6 +7,16 @@
     { en: 'Battle-Scarred', zh: '战痕累累', short: 'BS', color: 'bs' }
   ];
 
+  function ensureStatusPill() {
+    if (document.getElementById('wear-plugin-status')) return;
+    const pill = document.createElement('div');
+    pill.id = 'wear-plugin-status';
+    pill.textContent = '磨损插件已运行';
+    pill.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;padding:6px 10px;border-radius:999px;background:#111827;color:#fff;font-size:12px;opacity:.9;';
+    document.body.appendChild(pill);
+    setTimeout(() => pill.remove(), 3000);
+  }
+
   function detectWear(text) {
     if (!text) return null;
     for (const wear of WEAR_MAP) {
@@ -32,13 +42,11 @@
     const detailsEl = row.querySelector('.market_listing_row_details');
     if (!nameBlock || !nameEl) return;
 
-    const fullName = nameEl.textContent?.trim() || '';
+    const fullName = (nameEl.textContent || '').trim();
     const wear = detectWear(fullName);
 
     const oldBadge = row.querySelector('.wear-badge');
     if (oldBadge) oldBadge.remove();
-
-    row.dataset.wearEnhanced = '1';
 
     if (!wear) return;
 
@@ -47,7 +55,6 @@
     badge.textContent = `${wear.short} · ${wear.zh}`;
     badge.title = `${wear.en} (${wear.zh})`;
 
-    // 强制插到名称块中，且在 details 之前，确保显示在名字下方
     if (detailsEl && detailsEl.parentElement === nameBlock) {
       nameBlock.insertBefore(badge, detailsEl);
     } else {
@@ -57,19 +64,23 @@
 
   function scan() {
     document
-      .querySelectorAll('#searchResultsRows .market_listing_row')
+      .querySelectorAll('.market_listing_row[id^="listing_"]')
       .forEach(enhanceRow);
   }
 
   const observer = new MutationObserver(() => scan());
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      scan();
-      observer.observe(document.body, { childList: true, subtree: true });
-    });
-  } else {
+  function boot() {
+    ensureStatusPill();
     scan();
-    observer.observe(document.body, { childList: true, subtree: true });
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
   }
 })();
