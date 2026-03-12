@@ -1,10 +1,5 @@
 (() => {
-  const MAX_AUTO_SCAN = 30;
   const cache = new Map();
-
-  function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
-  }
 
   function setBadge(row, text, cls = 'wear-ft') {
     const nameBlock = row.querySelector('.market_listing_item_name_block');
@@ -33,85 +28,90 @@
     badge.textContent = text;
   }
 
-  function readFloatFromHoverPanel() {
-    // 在页面中寻找“磨损率：0.12345”或“Float: 0.12345”
-    const nodes = document.querySelectorAll('div,span');
+  function extractFloatFromText(text) {
     const re = /(磨损率|Float)\s*[:：]\s*([0-1](?:\.\d+)?)/i;
+    const m = text.match(re);
+    return m ? Number(m[2]) : null;
+  }
 
-    for (const n of nodes) {
-      const t = (n.textContent || '').trim();
-      if (!t || t.length > 120) continue;
-      const m = t.match(re);
-      if (m) return Number(m[2]);
+  function readFloatFromVisibleHover() {
+    // 只读取当前可见 hover 容器，避免把别的条目旧值读过来导致“重复”
+    const candidates = [
+      ...document.querySelectorAll('.economy_item_hoverable, .hover_box, .item_desc_content, .inventory_iteminfo')
+    ];
+
+    for (const el of candidates) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const text = (el.textContent || '').trim();
+      if (!text || text.length < 6) continue;
+      const fv = extractFloatFromText(text);
+      if (typeof fv === 'number' && Number.isFinite(fv)) return fv;
     }
 
     return null;
   }
 
-  async function probeFloatByHover(row) {
-    const target =
-      row.querySelector('.market_listing_item_img') ||
-      row.querySelector('.market_listing_item_name');
-
-    if (!target) return null;
-
-    target.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
-    target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
-
-    for (let i = 0; i < 12; i++) {
-      await sleep(120);
-      const fv = readFloatFromHoverPanel();
-      if (typeof fv === 'number' && Number.isFinite(fv)) {
-        target.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
-        return fv;
-      }
+  async function waitForFloat(maxMs = 2400) {
+    const start = Date.now();
+    while (Date.now() - start < maxMs) {
+      const fv = readFloatFromVisibleHover();
+      if (typeof fv === 'number') return fv;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 120));
     }
-
-    target.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true, cancelable: true }));
     return null;
   }
 
-  async function processRow(row) {
-    if (!row || row.dataset.floatDone === '1') return;
-    row.dataset.floatDone = '1';
-
+  async function resolveRowFloat(row) {
     const rowId = row.id || '';
+    if (!rowId) return;
+
     if (cache.has(rowId)) {
       setBadge(row, `磨损 ${cache.get(rowId).toFixed(6)}`, 'wear-fn');
       return;
     }
 
-    setBadge(row, '磨损读取中...', 'wear-ft');
+    setBadge(row, '读取磨损中...', 'wear-ft');
 
-    const fv = await probeFloatByHover(row);
+    const trigger =
+      row.querySelector('.market_listing_item_img') ||
+      row.querySelector('.market_listing_item_name') ||
+      row;
+
+    trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
+    trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
+
+    const fv = await waitForFloat();
+
     if (typeof fv === 'number') {
       cache.set(rowId, fv);
       setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
     } else {
-      setBadge(row, '请悬浮一次读取磨损', 'wear-ww');
-      // 用户手动悬浮时再补抓
-      row.addEventListener(
-        'mouseenter',
-        async () => {
-          if (cache.has(rowId)) return;
-          const got = readFloatFromHoverPanel() ?? (await probeFloatByHover(row));
-          if (typeof got === 'number') {
-            cache.set(rowId, got);
-            setBadge(row, `磨损 ${got.toFixed(6)}`, 'wear-fn');
-          }
-        },
-        { once: true }
-      );
+      setBadge(row, '悬浮图片后自动读取', 'wear-ww');
     }
   }
 
-  async function initialScan() {
-    const rows = [...document.querySelectorAll('.market_listing_row[id^="listing_"]')].slice(0, MAX_AUTO_SCAN);
-    for (const row of rows) {
-      // 串行，避免把页面拖卡
-      // eslint-disable-next-line no-await-in-loop
-      await processRow(row);
-    }
+  function bindRow(row) {
+    if (!row || row.dataset.floatBound === '1') return;
+    row.dataset.floatBound = '1';
+
+    setBadge(row, '悬浮图片后自动读取', 'wear-ww');
+
+    const trigger =
+      row.querySelector('.market_listing_item_img') ||
+      row.querySelector('.market_listing_item_name') ||
+      row;
+
+    const handler = () => resolveRowFloat(row);
+    trigger.addEventListener('mouseenter', handler, { passive: true });
+    trigger.addEventListener('mousemove', handler, { passive: true });
+  }
+
+  function bindAll(root = document) {
+    root
+      .querySelectorAll('.market_listing_row[id^="listing_"]')
+      .forEach(bindRow);
   }
 
   function observeNewRows() {
@@ -119,31 +119,25 @@
     if (!container) return;
 
     const observer = new MutationObserver((mutations) => {
-      const addedRows = [];
       for (const m of mutations) {
         m.addedNodes.forEach((n) => {
           if (n.nodeType !== 1) return;
-          if (n.matches?.('.market_listing_row[id^="listing_"]')) addedRows.push(n);
-          n.querySelectorAll?.('.market_listing_row[id^="listing_"]').forEach((r) => addedRows.push(r));
+          if (n.matches?.('.market_listing_row[id^="listing_"]')) bindRow(n);
+          n.querySelectorAll?.('.market_listing_row[id^="listing_"]').forEach(bindRow);
         });
       }
-
-      // 新数据按需处理，且限制批量
-      addedRows.slice(0, 10).forEach((r) => processRow(r));
     });
 
     observer.observe(container, { childList: true, subtree: true });
   }
 
-  async function boot() {
-    await initialScan();
+  function boot() {
+    bindAll();
     observeNewRows();
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      boot();
-    }, { once: true });
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
   } else {
     boot();
   }
