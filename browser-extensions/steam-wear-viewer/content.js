@@ -18,7 +18,7 @@
       .trim();
   }
 
-  function findFloatForName(itemName) {
+  function findPayloadForName(itemName) {
     const target = normalizeName(itemName);
     const nodes = [...document.querySelectorAll('div, span')];
 
@@ -31,12 +31,16 @@
       if (target && !text.includes(target)) continue;
 
       const fv = extractFloat(text);
-      if (typeof fv === 'number' && Number.isFinite(fv)) return fv;
+      if (typeof fv === 'number' && Number.isFinite(fv)) {
+        return { floatValue: fv, sourceText: text };
+      }
 
       const p = (el.parentElement?.textContent || '').trim();
       if (p && (!target || p.includes(target))) {
         const pf = extractFloat(p);
-        if (typeof pf === 'number' && Number.isFinite(pf)) return pf;
+        if (typeof pf === 'number' && Number.isFinite(pf)) {
+          return { floatValue: pf, sourceText: p };
+        }
       }
     }
 
@@ -93,19 +97,28 @@
 
       setBadge(row, '读取磨损中...', 'wear-ft');
 
-      // 用户点击后再辅助触发一次 move
+      // 记录点击前可见内容，防止误用上一条悬浮值
+      const baseline = findPayloadForName(name)?.sourceText || '';
+
+      // 点击后主动触发当前条目的 hover 更新
+      trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true, cancelable: true }));
       trigger.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true }));
 
       let fv = null;
+      let sourceText = '';
       const start = Date.now();
       while (Date.now() - start < 3500) {
-        fv = findFloatForName(name);
-        if (typeof fv === 'number' && Number.isFinite(fv)) break;
+        const payload = findPayloadForName(name);
+        if (payload && payload.sourceText && payload.sourceText !== baseline) {
+          fv = payload.floatValue;
+          sourceText = payload.sourceText;
+          break;
+        }
         // eslint-disable-next-line no-await-in-loop
         await sleep(120);
       }
 
-      if (typeof fv === 'number') {
+      if (typeof fv === 'number' && sourceText) {
         cache.set(rowId, fv);
         setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
       } else {
