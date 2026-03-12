@@ -105,11 +105,18 @@
 
       let fv = null;
       let payloadText = '';
+      let aborted = false;
       const start = Date.now();
       while (Date.now() - start < 3200) {
-        // 如果中途有更新触发，或鼠标已不在该行，这次读取作废
-        if (activeTokenByRow.get(rowId) !== token) return;
-        if (currentHoverRowId !== rowId) return;
+        // 如果中途有更新触发，或鼠标已不在该行，改为中止并恢复待机文案
+        if (activeTokenByRow.get(rowId) !== token) {
+          aborted = true;
+          break;
+        }
+        if (currentHoverRowId !== rowId) {
+          aborted = true;
+          break;
+        }
 
         const payload = getVisiblePayloadForName(itemName);
         if (payload && payload.sourceText && payload.sourceText !== baseline) {
@@ -123,9 +130,10 @@
       }
 
       if (activeTokenByRow.get(rowId) !== token) return;
-      if (currentHoverRowId !== rowId) return;
 
-      if (typeof fv === 'number' && payloadText) {
+      if (aborted) {
+        setBadge(row, '悬浮图片自动读取', 'wear-ww');
+      } else if (typeof fv === 'number' && payloadText) {
         cache.set(rowId, fv);
         setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
       } else {
