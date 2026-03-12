@@ -132,7 +132,7 @@
       if (activeTokenByRow.get(rowId) !== token) return;
 
       if (aborted) {
-        setBadge(row, '悬浮图片自动读取', 'wear-ww');
+        setBadge(row, '悬浮约0.3秒自动读取', 'wear-ww');
       } else if (typeof fv === 'number' && payloadText) {
         cache.set(rowId, fv);
         setBadge(row, `磨损 ${fv.toFixed(6)}`, 'wear-fn');
@@ -147,7 +147,7 @@
   function bindRow(row) {
     if (!row || row.dataset.floatBound === '1') return;
     row.dataset.floatBound = '1';
-    setBadge(row, '悬浮图片自动读取', 'wear-ww');
+    setBadge(row, '悬浮约0.3秒自动读取', 'wear-ww');
 
     const rowId = row.id || '';
     const trigger = row.querySelector('.market_listing_item_img') || row.querySelector('.market_listing_item_name') || row;
@@ -158,7 +158,7 @@
       if (old) clearTimeout(old);
       const t = setTimeout(() => {
         if (currentHoverRowId === rowId) resolveRowFloat(row);
-      }, 140);
+      }, 280);
       hoverTimerByRow.set(rowId, t);
     }, { passive: true });
 
