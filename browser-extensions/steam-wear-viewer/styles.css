@@ -1,6 +1,7 @@
 .wear-badge {
-  display: inline-block;
+  display: inline-block !important;
   margin-top: 4px;
+  margin-bottom: 2px;
   margin-left: 0;
   padding: 1px 8px;
   border-radius: 999px;
@@ -8,6 +9,7 @@
   line-height: 18px;
   font-weight: 700;
   color: #fff;
+  vertical-align: middle;
 }
 
 .wear-fn { background: #2ecc71; }

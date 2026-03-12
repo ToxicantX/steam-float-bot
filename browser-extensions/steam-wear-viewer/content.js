@@ -29,6 +29,7 @@
 
     const nameBlock = row.querySelector('.market_listing_item_name_block');
     const nameEl = row.querySelector('.market_listing_item_name');
+    const detailsEl = row.querySelector('.market_listing_row_details');
     if (!nameBlock || !nameEl) return;
 
     const fullName = nameEl.textContent?.trim() || '';
@@ -46,8 +47,12 @@
     badge.textContent = `${wear.short} · ${wear.zh}`;
     badge.title = `${wear.en} (${wear.zh})`;
 
-    // 始终放在名称下方（在 name 元素之后）
-    nameEl.insertAdjacentElement('afterend', badge);
+    // 强制插到名称块中，且在 details 之前，确保显示在名字下方
+    if (detailsEl && detailsEl.parentElement === nameBlock) {
+      nameBlock.insertBefore(badge, detailsEl);
+    } else {
+      nameEl.insertAdjacentElement('afterend', badge);
+    }
   }
 
   function scan() {
