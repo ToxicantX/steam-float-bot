@@ -58,6 +58,11 @@ function baseName(hashName = '') {
     .trim();
 }
 
+function weaponPrefix(hashName = '') {
+  const m = hashName.match(/^([^|]+)\|/);
+  return m ? m[1].trim() : 'Unknown';
+}
+
 async function steamSearch({ query, appid = 730, start = 0, count = 50 }) {
   const url = new URL('https://steamcommunity.com/market/search/render/');
   url.searchParams.set('query', query);
@@ -107,30 +112,40 @@ app.post('/api/search-items', async (req, res) => {
   try {
     const cfg = readConfig();
     const keyword = (req.body?.keyword || cfg.targetKeyword || '').trim();
+    const weaponFilter = (req.body?.weaponFilter || '').trim();
     if (!keyword) return res.status(400).json({ ok: false, error: 'keyword_required' });
 
-    // 先用原关键词搜；若 0 结果，自动降级到更宽松关键词（如仅武器名）
-    const fallbackQueries = [
-      keyword,
-      keyword.replace(/\s*\|\s*.+$/, '').trim(), // AUG | xxx -> AUG
-      keyword.replace(/[|]/g, ' ').replace(/\s+/g, ' ').trim()
-    ].filter((v, i, arr) => v && arr.indexOf(v) === i);
+    const isLikelyChineseName = /[\u4e00-\u9fa5]/.test(keyword) && !keyword.includes('|');
+
+    const fallbackQueries = isLikelyChineseName
+      ? [keyword, keyword.replace(/\s+/g, '').trim()]
+      : [
+          keyword,
+          keyword.replace(/\s*\|\s*.+$/, '').trim(),
+          keyword.replace(/[|]/g, ' ').replace(/\s+/g, ' ').trim()
+        ];
+
+    let dedupQueries = fallbackQueries.filter((v, i, arr) => v && arr.indexOf(v) === i);
+
+    // 中文关键词在部分区域可能检索不到，若给了武器前缀，追加武器兜底检索
+    if (isLikelyChineseName && weaponFilter) {
+      dedupQueries = [...dedupQueries, weaponFilter].filter((v, i, arr) => v && arr.indexOf(v) === i);
+    }
 
     let data = null;
     let usedQuery = keyword;
-    for (const q of fallbackQueries) {
-      const d = await steamSearch({ query: q, appid: cfg.appid, count: 60 });
+    for (const q of dedupQueries) {
+      const d = await steamSearch({ query: q, appid: cfg.appid, count: 100 });
       if ((d.total_count || 0) > 0 || (d.results || []).length > 0) {
         data = d;
         usedQuery = q;
         break;
       }
-      // 记录最后一次结果
       data = d;
       usedQuery = q;
     }
 
-    const results = (data.results || []).map((r) => ({
+    let results = (data.results || []).map((r) => ({
       hashName: r.hash_name,
       name: r.name,
       sellPriceText: r.sell_price_text,
@@ -138,14 +153,25 @@ app.post('/api/search-items', async (req, res) => {
       appid: r.asset_description?.appid || cfg.appid,
       icon: r.asset_description?.icon_url ? `https://community.fastly.steamstatic.com/economy/image/${r.asset_description.icon_url}/96fx96f` : null,
       baseItem: baseName(r.hash_name),
-      exterior: parseExterior(r.hash_name)
+      exterior: parseExterior(r.hash_name),
+      weaponPrefix: weaponPrefix(r.hash_name)
     }));
+
+    if (isLikelyChineseName && usedQuery === keyword) {
+      results = results.filter((r) => r.baseItem.includes(keyword));
+    }
+
+    if (weaponFilter) {
+      const wf = weaponFilter.toLowerCase();
+      results = results.filter((r) => r.weaponPrefix.toLowerCase() === wf);
+    }
 
     const baseMap = new Map();
     for (const it of results) {
       if (!baseMap.has(it.baseItem)) {
         baseMap.set(it.baseItem, {
           baseItem: it.baseItem,
+          weaponPrefix: it.weaponPrefix,
           sampleHashName: it.hashName,
           samplePrice: it.sellPriceText,
           count: 0
@@ -154,13 +180,17 @@ app.post('/api/search-items', async (req, res) => {
       baseMap.get(it.baseItem).count += 1;
     }
 
+    const weaponPrefixes = [...new Set(results.map((r) => r.weaponPrefix))].sort();
+
     res.json({
       ok: true,
       keyword,
       usedQuery,
-      total: data.total_count || results.length,
+      isLikelyChineseName,
+      total: results.length,
       items: results,
-      baseItems: [...baseMap.values()]
+      baseItems: [...baseMap.values()],
+      weaponPrefixes
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });

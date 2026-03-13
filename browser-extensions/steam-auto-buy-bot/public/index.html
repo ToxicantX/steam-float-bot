@@ -20,9 +20,17 @@
   <div class="card">
     <h2>Steam 自动购枪（配置台）</h2>
 
-    <label>关键词搜索（先搜枪）</label>
-    <input id="targetKeyword" placeholder="例如：AUG | 钢铁哨兵" />
-    <button onclick="searchItems()">搜索枪名</button>
+    <label>关键词搜索（建议输入中文名，如“钢铁哨兵”）</label>
+    <input id="targetKeyword" placeholder="例如：钢铁哨兵" />
+    <div class="row">
+      <div>
+        <label>武器前缀过滤（可选）</label>
+        <select id="weaponFilter"><option value="">(不过滤)</option></select>
+      </div>
+      <div style="display:flex;align-items:end;gap:8px">
+        <button onclick="searchItems()">搜索枪名</button>
+      </div>
+    </div>
 
     <label>选择具体枪条目（base item）</label>
     <select id="selectedBaseItem"></select>
@@ -102,16 +110,33 @@
 
   async function searchItems(){
     const keyword = document.getElementById('targetKeyword').value.trim();
-    const res = await fetch('/api/search-items', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({keyword})}).then(r=>r.json());
+    const weaponFilter = document.getElementById('weaponFilter').value;
+    const res = await fetch('/api/search-items', {
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({keyword, weaponFilter})
+    }).then(r=>r.json());
     log(res);
     if (!res.ok) return;
+
+    const wf = document.getElementById('weaponFilter');
+    const current = wf.value;
+    wf.innerHTML = '<option value="">(不过滤)</option>';
+    (res.weaponPrefixes || []).forEach(p => {
+      const op = document.createElement('option');
+      op.value = p;
+      op.textContent = p;
+      if (p === current) op.selected = true;
+      wf.appendChild(op);
+    });
+
     lastSearch = res.baseItems || [];
     const sel = document.getElementById('selectedBaseItem');
     sel.innerHTML = '';
     lastSearch.forEach(it => {
       const op = document.createElement('option');
       op.value = it.baseItem;
-      op.textContent = `${it.baseItem}  (样本价: ${it.samplePrice || 'N/A'})`;
+      op.textContent = `${it.weaponPrefix} | ${it.baseItem.replace(/^([^|]+\|\s*)/, '')}  (样本价: ${it.samplePrice || 'N/A'})`;
       sel.appendChild(op);
     });
   }
