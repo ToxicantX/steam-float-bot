@@ -425,10 +425,20 @@ app.get('/', (req, res) => {
       html += '</div>';
 
       // Background Tasks
+      const activeOnly = localStorage.getItem('taskMonitor.activeOnly') === '1';
+      const shownTasks = activeOnly ? data.subagents.filter(t => t.isRunning) : data.subagents;
+
       html += '<div class="card">';
       html += '<h2>🛠️ Background Tasks</h2>';
-      if (data.subagents.length > 0) {
-        data.subagents.forEach(task => {
+      html += '<div style="margin:-0.4rem 0 0.9rem 0; font-size:0.85rem; opacity:0.95;">'
+            + '<label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;">'
+            + '<input id="activeOnlyToggle" type="checkbox" ' + (activeOnly ? 'checked' : '') + ' />'
+            + '只显示活跃任务'
+            + '</label>'
+            + '</div>';
+
+      if (shownTasks.length > 0) {
+        shownTasks.forEach(task => {
           const age = formatAge(task.ageMs);
           const status = task.abortedLastRun
             ? '<span class="badge badge-error">Aborted</span>'
@@ -448,7 +458,7 @@ app.get('/', (req, res) => {
           \`;
         });
       } else {
-        html += '<div class="empty">No active background tasks</div>';
+        html += '<div class="empty">' + (activeOnly ? 'No active background tasks' : 'No background tasks') + '</div>';
       }
       html += '</div>';
 
@@ -478,6 +488,14 @@ app.get('/', (req, res) => {
       html += '</div>';
 
       document.getElementById('content').innerHTML = html;
+
+      const activeOnlyToggle = document.getElementById('activeOnlyToggle');
+      if (activeOnlyToggle) {
+        activeOnlyToggle.addEventListener('change', (e) => {
+          localStorage.setItem('taskMonitor.activeOnly', e.target.checked ? '1' : '0');
+          renderDashboard(data);
+        });
+      }
     }
 
     function formatAge(ms) {
