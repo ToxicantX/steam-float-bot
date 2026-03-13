@@ -3,17 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Steam Auto Buy Bot</title>
+  <title>Steam 自动购枪控制台</title>
   <style>
-    body{font-family:Arial,sans-serif;background:#0f172a;color:#e2e8f0;padding:20px}
-    .card{background:#111827;border-radius:12px;padding:16px;max-width:920px;margin:0 auto 16px}
-    input,select{width:100%;padding:8px;margin:4px 0 10px;border-radius:8px;border:1px solid #374151;background:#0b1220;color:#fff}
-    button{padding:10px 14px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;margin-right:8px;margin-top:4px}
+    body{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;background:#0b1220;color:#e5e7eb;padding:20px}
+    .card{background:#111827;border-radius:14px;padding:18px;max-width:980px;margin:0 auto 14px;border:1px solid #1f2937;box-shadow:0 8px 30px rgba(0,0,0,.25)}
+    h2,h3{margin:0 0 12px 0}
+    input,select{width:100%;padding:9px 10px;margin:4px 0 10px;border-radius:10px;border:1px solid #374151;background:#0f172a;color:#fff;outline:none}
+    input:focus,select:focus{border-color:#3b82f6;box-shadow:0 0 0 3px rgba(59,130,246,.2)}
+    button{padding:10px 14px;border:0;border-radius:10px;background:#2563eb;color:#fff;cursor:pointer;margin-right:8px;margin-top:4px;font-weight:600}
+    button:hover{filter:brightness(1.08)}
     button.secondary{background:#334155}
-    pre{white-space:pre-wrap;background:#020617;padding:10px;border-radius:8px;border:1px solid #334155}
+    pre{white-space:pre-wrap;background:#020617;padding:12px;border-radius:10px;border:1px solid #334155;max-height:320px;overflow:auto}
     label{font-size:13px;color:#cbd5e1}
     .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-    .chip{display:inline-block;padding:4px 8px;border-radius:999px;background:#1f2937;margin:2px 6px 2px 0;font-size:12px}
+    .chip{display:inline-block;padding:6px 10px;border-radius:999px;background:#1f2937;margin:3px 7px 3px 0;font-size:12px;border:1px solid #374151}
   </style>
 </head>
 <body>
@@ -36,7 +39,7 @@
       </div>
     </div>
 
-    <label>选择具体枪条目（base item）</label>
+    <label>选择具体枪条目（基础款）</label>
     <select id="selectedBaseItem"></select>
     <button class="secondary" onclick="loadExteriors()">加载可选外观</button>
 
@@ -46,23 +49,23 @@
 
     <div class="row">
       <div>
-        <label>maxFloat</label><input id="maxFloat" type="number" step="0.0001" min="0" max="1" />
+        <label>最大磨损值（maxFloat）</label><input id="maxFloat" type="number" step="0.0001" min="0" max="1" />
       </div>
       <div>
-        <label>maxPrice（可手动，或用最低价填充）</label><input id="maxPrice" type="number" step="0.01" min="0" />
+        <label>最高价格（maxPrice，可手动或用最低价填充）</label><input id="maxPrice" type="number" step="0.01" min="0" />
       </div>
     </div>
 
     <div class="row">
       <div>
-        <label>maxSlippage</label><input id="maxSlippage" type="number" step="0.01" min="0" />
+        <label>最大滑点（maxSlippage）</label><input id="maxSlippage" type="number" step="0.01" min="0" />
       </div>
       <div>
-        <label>maxBuysPerRun</label><input id="maxBuysPerRun" type="number" min="1" />
+        <label>单次最多购买数量（maxBuysPerRun）</label><input id="maxBuysPerRun" type="number" min="1" />
       </div>
     </div>
 
-    <label>requireManualConfirm (true/false)</label><input id="requireManualConfirm" />
+    <label>是否要求手动确认（true/false）</label><input id="requireManualConfirm" />
 
     <button onclick="saveConfig()">保存配置</button>
     <button onclick="runScan()">开始扫描</button>
@@ -72,7 +75,7 @@
   <div class="card">
     <h3>价格预览</h3>
     <div id="pricePreview">暂无</div>
-    <button class="secondary" onclick="applyLowestPrice()">用最低价作为 maxPrice</button>
+    <button class="secondary" onclick="applyLowestPrice()">用最低价填充最高价</button>
   </div>
 
   <div class="card">
@@ -250,7 +253,7 @@
   }
 
   async function runBuy(){
-    const confirmed = confirm('确认执行购买流程？（当前为 dry-run）');
+    const confirmed = confirm('确认执行购买流程？（当前为演示模式，不会真实下单）');
     const resp = await fetch('/api/buy',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed})});
     const data = await resp.json();
     log(data);
