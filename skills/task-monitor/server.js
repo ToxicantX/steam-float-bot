@@ -408,7 +408,12 @@ app.get('/', (req, res) => {
     }
 
     function renderDashboard(data) {
-      const timestamp = new Date(data.timestamp).toLocaleString();
+      const safe = data || {};
+      const subagents = Array.isArray(safe.subagents) ? safe.subagents : [];
+      const recentCrons = Array.isArray(safe.recentCrons) ? safe.recentCrons : [];
+      const projects = Array.isArray(safe.projects) ? safe.projects : [];
+
+      const timestamp = safe.timestamp ? new Date(safe.timestamp).toLocaleString() : 'N/A';
       let statusText = 'Last updated: ' + timestamp;
       if (data.cached) {
         statusText += ' (cached: ' + data.cacheAge + 's ago';
@@ -471,15 +476,15 @@ app.get('/', (req, res) => {
           <h2>📊 Summary</h2>
           <div class="stat">
             <div class="stat-label">Total Sessions</div>
-            <div class="stat-value">\${data.totalSessions}</div>
+            <div class="stat-value">\${safe.totalSessions ?? 0}</div>
           </div>
           <div class="stat">
             <div class="stat-label">Active Tasks</div>
-            <div class="stat-value">\${data.subagents.length}</div>
+            <div class="stat-value">\${subagents.length}</div>
           </div>
           <div class="stat">
             <div class="stat-label">Recent Crons</div>
-            <div class="stat-value">\${data.recentCrons.length}</div>
+            <div class="stat-value">\${recentCrons.length}</div>
           </div>
         </div>
       \`;
@@ -489,8 +494,8 @@ app.get('/', (req, res) => {
       // Project Progress
       html += '<div class="card">';
       html += '<h2>📁 Project Progress</h2>';
-      if (Array.isArray(data.projects) && data.projects.length > 0) {
-        data.projects.forEach(project => {
+      if (projects.length > 0) {
+        projects.forEach(project => {
           const pct = Math.max(0, Math.min(100, Number(project.progress || 0)));
           const updated = project.updatedAt ? new Date(project.updatedAt).toLocaleString() : 'N/A';
           html += \`
@@ -514,7 +519,7 @@ app.get('/', (req, res) => {
 
       // Background Tasks
       const activeOnly = localStorage.getItem('taskMonitor.activeOnly') === '1';
-      const shownTasks = activeOnly ? data.subagents.filter(t => t.isRunning) : data.subagents;
+      const shownTasks = activeOnly ? subagents.filter(t => t.isRunning) : subagents;
 
       html += '<div class="card">';
       html += '<h2>🛠️ Background Tasks</h2>';
@@ -553,8 +558,8 @@ app.get('/', (req, res) => {
       // Recent Cron Jobs
       html += '<div class="card">';
       html += '<h2>🕒 Recent Cron Jobs</h2>';
-      if (data.recentCrons.length > 0) {
-        data.recentCrons.forEach(cron => {
+      if (recentCrons.length > 0) {
+        recentCrons.forEach(cron => {
           const lastRun = new Date(cron.updatedAt).toLocaleString();
           const status = cron.abortedLastRun ? 
             '<span class="badge badge-error">Error</span>' : 
