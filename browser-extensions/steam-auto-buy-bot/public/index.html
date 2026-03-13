@@ -20,6 +20,10 @@
   <div class="card">
     <h2>Steam 自动购枪（配置台）</h2>
 
+    <label>Steam listing 链接导入（推荐）</label>
+    <input id="listingUrl" placeholder="https://steamcommunity.com/market/listings/730/..." />
+    <button onclick="importListingUrl()">导入链接并自动带出外观/价格</button>
+
     <label>关键词搜索（建议输入中文名，如“钢铁哨兵”）</label>
     <input id="targetKeyword" placeholder="例如：钢铁哨兵" />
     <div class="row">
@@ -85,6 +89,7 @@
 
   async function loadConfig(){
     const cfg = await fetch('/api/config').then(r=>r.json());
+    document.getElementById('listingUrl').value = cfg.listingUrl || '';
     document.getElementById('targetKeyword').value = cfg.targetKeyword || '';
     document.getElementById('maxFloat').value = cfg.maxFloat;
     document.getElementById('maxPrice').value = cfg.maxPrice;
@@ -95,6 +100,7 @@
 
   async function saveConfig(){
     const body = {
+      listingUrl: document.getElementById('listingUrl').value,
       targetKeyword: document.getElementById('targetKeyword').value,
       selectedBaseItem: document.getElementById('selectedBaseItem').value,
       selectedExteriors: getCheckedExteriors(),
@@ -106,6 +112,39 @@
     };
     const res = await fetch('/api/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
     log(res);
+  }
+
+  async function importListingUrl(){
+    const listingUrl = document.getElementById('listingUrl').value.trim();
+    const res = await fetch('/api/import-listing-url', {
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({listingUrl})
+    }).then(r=>r.json());
+    log(res);
+    if (!res.ok) return;
+
+    document.getElementById('targetKeyword').value = res.selectedBaseItem || '';
+    document.getElementById('selectedBaseItem').innerHTML = '';
+    const op = document.createElement('option');
+    op.value = res.selectedBaseItem;
+    op.textContent = res.selectedBaseItem;
+    document.getElementById('selectedBaseItem').appendChild(op);
+
+    await loadExteriors();
+    if (res.exterior) {
+      const wanted = res.exterior;
+      document.querySelectorAll('.ext-checkbox').forEach(cb => {
+        cb.checked = cb.value === wanted;
+      });
+      await previewPrice();
+    }
+
+    if (res.price && res.price.lowestPriceText) {
+      const normalized = String(res.price.lowestPriceText).replace(/[^\d.,]/g,'').replace(',','.');
+      const n = Number.parseFloat(normalized);
+      if (Number.isFinite(n)) document.getElementById('maxPrice').value = n;
+    }
   }
 
   async function searchItems(){

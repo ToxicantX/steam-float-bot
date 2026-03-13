@@ -14,6 +14,8 @@ const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const defaultConfig = {
   appid: 730,
   currency: 23,
+  listingUrl: '',
+  selectedMarketHashName: '',
   targetKeyword: 'AUG | 钢铁哨兵',
   selectedBaseItem: 'AUG | 钢铁哨兵',
   selectedExteriors: [],
@@ -262,6 +264,62 @@ app.post('/api/price-preview', async (req, res) => {
     }
 
     res.json({ ok: true, rows, note: '价格来自 Steam priceoverview。' });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/import-listing-url', async (req, res) => {
+  try {
+    const cfg = readConfig();
+    const listingUrl = (req.body?.listingUrl || '').trim();
+    if (!listingUrl) return res.status(400).json({ ok: false, error: 'listingUrl_required' });
+
+    let u;
+    try { u = new URL(listingUrl); } catch { return res.status(400).json({ ok: false, error: 'invalid_url' }); }
+
+    const m = u.pathname.match(/^\/market\/listings\/(\d+)\/(.+)$/);
+    if (!m) return res.status(400).json({ ok: false, error: 'invalid_listing_path' });
+
+    const appid = Number(m[1]) || cfg.appid;
+    const marketHashName = decodeURIComponent(m[2]);
+    const selectedBaseItem = baseName(marketHashName);
+    const exterior = parseExterior(marketHashName);
+
+    // get price overview for direct listing
+    let price = null;
+    try {
+      const p = await priceOverview({ marketHashName, appid, currency: cfg.currency });
+      price = {
+        lowestPriceText: p.lowest_price || null,
+        medianPriceText: p.median_price || null,
+        volume: p.volume || null,
+        success: !!p.success
+      };
+    } catch (e) {
+      price = { success: false, error: e.message };
+    }
+
+    const merged = {
+      ...cfg,
+      appid,
+      listingUrl,
+      selectedMarketHashName: marketHashName,
+      selectedBaseItem,
+      selectedExteriors: exterior ? [exterior] : cfg.selectedExteriors,
+      targetKeyword: selectedBaseItem
+    };
+    writeConfig(merged);
+
+    res.json({
+      ok: true,
+      appid,
+      marketHashName,
+      selectedBaseItem,
+      exterior,
+      price,
+      config: merged
+    });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
   }
