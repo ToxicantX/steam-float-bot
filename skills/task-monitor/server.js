@@ -68,11 +68,19 @@ async function fetchStatusData() {
     const subagents = sessions.filter(s => s.key.includes(':subagent:'));
     const cronSessions = sessions.filter(s => s.key.includes(':cron:')).slice(0, 5);
 
-    // Enhance subagents with descriptions
-    const enhancedSubagents = subagents.map(s => ({
-      ...s,
-      description: getTaskDescription(s.sessionId)
-    }));
+    // Enhance subagents with descriptions + runtime status inference
+    // NOTE: abortedLastRun=false does NOT mean "running"; it only means not aborted.
+    // We infer running by recent activity age.
+    const ACTIVE_SUBAGENT_MS = 2 * 60 * 1000; // 2 minutes
+    const enhancedSubagents = subagents.map(s => {
+      const ageMs = Number(s.ageMs || 0);
+      const isRunning = ageMs <= ACTIVE_SUBAGENT_MS;
+      return {
+        ...s,
+        description: getTaskDescription(s.sessionId),
+        isRunning
+      };
+    });
 
     // Enhance cron sessions with job names
     const enhancedCrons = cronSessions.map(s => {
@@ -422,9 +430,11 @@ app.get('/', (req, res) => {
       if (data.subagents.length > 0) {
         data.subagents.forEach(task => {
           const age = formatAge(task.ageMs);
-          const status = task.abortedLastRun ? 
-            '<span class="badge badge-error">Aborted</span>' : 
-            '<span class="badge badge-success">Running</span>';
+          const status = task.abortedLastRun
+            ? '<span class="badge badge-error">Aborted</span>'
+            : (task.isRunning
+                ? '<span class="badge badge-success">Running</span>'
+                : '<span class="badge badge-warning">Completed</span>');
           html += \`
             <div class="task-item">
               <div><strong>Task \${task.sessionId.substring(0, 8)}</strong> \${status}</div>
