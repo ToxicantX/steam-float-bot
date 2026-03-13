@@ -15,6 +15,8 @@ const HOST = '0.0.0.0';
 // Cache configuration
 const CACHE_TTL_MS = 30000; // 30 seconds
 const CRON_CACHE_TTL_MS = 300000; // 5 minutes (cron jobs change rarely)
+const PROJECTS_PATH = path.join(process.env.HOME || '', '.openclaw', 'task-monitor-projects.json');
+
 let cache = {
   data: null,
   timestamp: 0,
@@ -25,10 +27,53 @@ let cronJobsCache = {
   timestamp: 0
 };
 
+function defaultProjects() {
+  return [
+    {
+      projectId: 'steam-auto-buy-bot',
+      title: 'Steam Auto Buy Bot',
+      stage: 'development',
+      progress: 45,
+      currentTask: '接入市场链接导入模式与外观/价格联动',
+      updatedAt: new Date().toISOString()
+    }
+  ];
+}
+
+function ensureProjectsFile() {
+  try {
+    const dir = path.dirname(PROJECTS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(PROJECTS_PATH)) {
+      fs.writeFileSync(PROJECTS_PATH, JSON.stringify(defaultProjects(), null, 2));
+    }
+  } catch (e) {
+    console.warn('Failed to ensure projects file:', e.message);
+  }
+}
+
+function readProjects() {
+  try {
+    ensureProjectsFile();
+    const raw = fs.readFileSync(PROJECTS_PATH, 'utf-8');
+    const data = JSON.parse(raw);
+    return Array.isArray(data) ? data : defaultProjects();
+  } catch (e) {
+    console.warn('Failed to read projects:', e.message);
+    return defaultProjects();
+  }
+}
+
+function writeProjects(projects) {
+  ensureProjectsFile();
+  fs.writeFileSync(PROJECTS_PATH, JSON.stringify(projects, null, 2));
+}
+
+
 // Fetch fresh data
 async function fetchStatusData() {
   try {
-    const { stdout: output } = await execAsync('openclaw sessions --json', { timeout: 10000 });
+    const { stdout: output } = await execAsync('openclaw sessions --json', { timeout: 30000 });
     const data = JSON.parse(output);
     const sessions = Array.isArray(data) ? data : (data.sessions || []);
 
@@ -39,7 +84,7 @@ async function fetchStatusData() {
     // Only refresh if cache is old or empty
     if (cronJobsCache.jobs.length === 0 || cronCacheAge > CRON_CACHE_TTL_MS) {
       try {
-        const { stdout: cronOutput } = await execAsync('openclaw cron list --json', { timeout: 10000 });
+        const { stdout: cronOutput } = await execAsync('openclaw cron list --json', { timeout: 30000 });
         const cronData = JSON.parse(cronOutput);
         const freshJobs = cronData.jobs || [];
         
@@ -102,7 +147,8 @@ async function fetchStatusData() {
       main: mainSession,
       discord: discordSession,
       subagents: enhancedSubagents,
-      recentCrons: enhancedCrons
+      recentCrons: enhancedCrons,
+      projects: readProjects()
     };
   } catch (error) {
     console.error('Error fetching status data:', error);
@@ -126,6 +172,22 @@ async function refreshCache() {
     cache.isRefreshing = false;
   }
 }
+
+// Project progress APIs
+app.get('/api/projects', (req, res) => {
+  res.json({ ok: true, projects: readProjects() });
+});
+
+app.post('/api/projects', (req, res) => {
+  const incoming = Array.isArray(req.body?.projects) ? req.body.projects : null;
+  if (!incoming) {
+    return res.status(400).json({ ok: false, error: 'projects_array_required' });
+  }
+  writeProjects(incoming);
+  // bust cache so dashboard reflects updates quickly
+  cache.timestamp = 0;
+  res.json({ ok: true, projects: incoming });
+});
 
 // API endpoint with caching
 app.get('/api/status', async (req, res) => {
@@ -422,6 +484,32 @@ app.get('/', (req, res) => {
         </div>
       \`;
 
+      html += '</div>';
+
+      // Project Progress
+      html += '<div class="card">';
+      html += '<h2>📁 Project Progress</h2>';
+      if (Array.isArray(data.projects) && data.projects.length > 0) {
+        data.projects.forEach(project => {
+          const pct = Math.max(0, Math.min(100, Number(project.progress || 0)));
+          const updated = project.updatedAt ? new Date(project.updatedAt).toLocaleString() : 'N/A';
+          html += \`
+            <div class="task-item">
+              <div><strong>\${project.title || project.projectId}</strong> <span class="badge">\${project.stage || 'unknown'}</span></div>
+              <div class="task-desc">\${project.currentTask || ''}</div>
+              <div style="margin:8px 0; background:rgba(255,255,255,0.15); border-radius:999px; height:10px; overflow:hidden;">
+                <div style="height:10px; width:\${pct}%; background:linear-gradient(90deg,#22c55e,#3b82f6);"></div>
+              </div>
+              <div class="task-meta">
+                <span>Progress: \${pct}%</span>
+                <span>Updated: \${updated}</span>
+              </div>
+            </div>
+          \`;
+        });
+      } else {
+        html += '<div class="empty">No project progress data</div>';
+      }
       html += '</div>';
 
       // Background Tasks
