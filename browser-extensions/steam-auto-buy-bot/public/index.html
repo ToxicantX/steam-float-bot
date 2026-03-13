@@ -6,25 +6,61 @@
   <title>Steam Auto Buy Bot</title>
   <style>
     body{font-family:Arial,sans-serif;background:#0f172a;color:#e2e8f0;padding:20px}
-    .card{background:#111827;border-radius:12px;padding:16px;max-width:800px;margin:0 auto 16px}
-    input{width:100%;padding:8px;margin:4px 0 10px;border-radius:8px;border:1px solid #374151;background:#0b1220;color:#fff}
-    button{padding:10px 14px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;margin-right:8px}
+    .card{background:#111827;border-radius:12px;padding:16px;max-width:920px;margin:0 auto 16px}
+    input,select{width:100%;padding:8px;margin:4px 0 10px;border-radius:8px;border:1px solid #374151;background:#0b1220;color:#fff}
+    button{padding:10px 14px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;margin-right:8px;margin-top:4px}
+    button.secondary{background:#334155}
     pre{white-space:pre-wrap;background:#020617;padding:10px;border-radius:8px;border:1px solid #334155}
     label{font-size:13px;color:#cbd5e1}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .chip{display:inline-block;padding:4px 8px;border-radius:999px;background:#1f2937;margin:2px 6px 2px 0;font-size:12px}
   </style>
 </head>
 <body>
   <div class="card">
-    <h2>Steam 自动购枪配置</h2>
-    <label>targetItem</label><input id="targetItem" />
-    <label>maxFloat</label><input id="maxFloat" type="number" step="0.0001" min="0" max="1" />
-    <label>maxPrice</label><input id="maxPrice" type="number" step="0.01" min="0" />
-    <label>maxSlippage</label><input id="maxSlippage" type="number" step="0.01" min="0" />
-    <label>maxBuysPerRun</label><input id="maxBuysPerRun" type="number" min="1" />
+    <h2>Steam 自动购枪（配置台）</h2>
+
+    <label>关键词搜索（先搜枪）</label>
+    <input id="targetKeyword" placeholder="例如：AUG | 钢铁哨兵" />
+    <button onclick="searchItems()">搜索枪名</button>
+
+    <label>选择具体枪条目（base item）</label>
+    <select id="selectedBaseItem"></select>
+    <button class="secondary" onclick="loadExteriors()">加载可选外观</button>
+
+    <label>外观等级（动态生成，可多选）</label>
+    <div id="exteriors"></div>
+    <button class="secondary" onclick="previewPrice()">预览最低价</button>
+
+    <div class="row">
+      <div>
+        <label>maxFloat</label><input id="maxFloat" type="number" step="0.0001" min="0" max="1" />
+      </div>
+      <div>
+        <label>maxPrice（可手动，或用最低价填充）</label><input id="maxPrice" type="number" step="0.01" min="0" />
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label>maxSlippage</label><input id="maxSlippage" type="number" step="0.01" min="0" />
+      </div>
+      <div>
+        <label>maxBuysPerRun</label><input id="maxBuysPerRun" type="number" min="1" />
+      </div>
+    </div>
+
     <label>requireManualConfirm (true/false)</label><input id="requireManualConfirm" />
+
     <button onclick="saveConfig()">保存配置</button>
     <button onclick="runScan()">开始扫描</button>
     <button onclick="runBuy()">执行购买(测试)</button>
+  </div>
+
+  <div class="card">
+    <h3>价格预览</h3>
+    <div id="pricePreview">暂无</div>
+    <button class="secondary" onclick="applyLowestPrice()">用最低价作为 maxPrice</button>
   </div>
 
   <div class="card">
@@ -33,17 +69,27 @@
   </div>
 
 <script>
-  const ids = ['targetItem','maxFloat','maxPrice','maxSlippage','maxBuysPerRun','requireManualConfirm'];
+  let lastSearch = [];
+  let lastVariants = [];
+  let lastPriceRows = [];
+
   const log = (o)=>document.getElementById('log').textContent = typeof o==='string'?o:JSON.stringify(o,null,2);
 
   async function loadConfig(){
     const cfg = await fetch('/api/config').then(r=>r.json());
-    ids.forEach(id=>document.getElementById(id).value = cfg[id]);
+    document.getElementById('targetKeyword').value = cfg.targetKeyword || '';
+    document.getElementById('maxFloat').value = cfg.maxFloat;
+    document.getElementById('maxPrice').value = cfg.maxPrice;
+    document.getElementById('maxSlippage').value = cfg.maxSlippage;
+    document.getElementById('maxBuysPerRun').value = cfg.maxBuysPerRun;
+    document.getElementById('requireManualConfirm').value = String(cfg.requireManualConfirm);
   }
 
   async function saveConfig(){
     const body = {
-      targetItem: document.getElementById('targetItem').value,
+      targetKeyword: document.getElementById('targetKeyword').value,
+      selectedBaseItem: document.getElementById('selectedBaseItem').value,
+      selectedExteriors: getCheckedExteriors(),
       maxFloat: Number(document.getElementById('maxFloat').value),
       maxPrice: Number(document.getElementById('maxPrice').value),
       maxSlippage: Number(document.getElementById('maxSlippage').value),
@@ -54,7 +100,87 @@
     log(res);
   }
 
+  async function searchItems(){
+    const keyword = document.getElementById('targetKeyword').value.trim();
+    const res = await fetch('/api/search-items', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({keyword})}).then(r=>r.json());
+    log(res);
+    if (!res.ok) return;
+    lastSearch = res.baseItems || [];
+    const sel = document.getElementById('selectedBaseItem');
+    sel.innerHTML = '';
+    lastSearch.forEach(it => {
+      const op = document.createElement('option');
+      op.value = it.baseItem;
+      op.textContent = `${it.baseItem}  (样本价: ${it.samplePrice || 'N/A'})`;
+      sel.appendChild(op);
+    });
+  }
+
+  async function loadExteriors(){
+    const baseItem = document.getElementById('selectedBaseItem').value;
+    const res = await fetch('/api/exteriors', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({baseItem})}).then(r=>r.json());
+    log(res);
+    if (!res.ok) return;
+    lastVariants = res.variants || [];
+    const box = document.getElementById('exteriors');
+    box.innerHTML = '';
+    const exts = [...new Set(lastVariants.map(v=>v.exterior))];
+    exts.forEach(ext => {
+      const id = `ext_${ext}`;
+      const label = document.createElement('label');
+      label.style.display='inline-flex';
+      label.style.alignItems='center';
+      label.style.gap='6px';
+      label.style.marginRight='12px';
+      label.innerHTML = `<input type="checkbox" class="ext-checkbox" value="${ext}" id="${id}" /> ${ext}`;
+      box.appendChild(label);
+    });
+  }
+
+  function getCheckedExteriors(){
+    return Array.from(document.querySelectorAll('.ext-checkbox:checked')).map(x=>x.value);
+  }
+
+  async function previewPrice(){
+    const exteriors = getCheckedExteriors();
+    const selected = lastVariants.filter(v=>exteriors.includes(v.exterior));
+    if (!selected.length) {
+      log('请先选择至少一个外观等级');
+      return;
+    }
+
+    const res = await fetch('/api/price-preview', {
+      method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({variants:selected})
+    }).then(r=>r.json());
+    log(res);
+    if (!res.ok) return;
+    lastPriceRows = res.rows || [];
+
+    const box = document.getElementById('pricePreview');
+    box.innerHTML = '';
+    lastPriceRows.forEach(r => {
+      const div = document.createElement('div');
+      div.className='chip';
+      div.textContent = `${r.exterior}: 最低价 ${r.lowestPriceText || 'N/A'} | 成交中位 ${r.medianPriceText || 'N/A'}`;
+      box.appendChild(div);
+    });
+  }
+
+  function applyLowestPrice(){
+    const row = lastPriceRows.find(r => r.lowestPriceText);
+    if (!row) return log('没有可用最低价');
+    const normalized = String(row.lowestPriceText).replace(/[^\d.,]/g,'').replace(',','.');
+    const n = Number.parseFloat(normalized);
+    if (Number.isFinite(n)) {
+      document.getElementById('maxPrice').value = n;
+      log(`已将 maxPrice 设为最低价：${n}`);
+    } else {
+      log('最低价格式无法直接转数字，请手动填写。');
+    }
+  }
+
   async function runScan(){
+    await saveConfig();
     const res = await fetch('/api/scan',{method:'POST'}).then(r=>r.json());
     log(res);
   }

@@ -14,9 +14,12 @@ npm start
 
 ## 当前状态
 
-- ✅ 可视化配置面板
+- ✅ 可视化配置面板（两步式：先搜枪，再选外观）
 - ✅ 配置持久化（data/config.json）
-- ✅ 扫描/购买 API 接口占位
+- ✅ Steam 搜索接口接入：`/api/search-items`
+- ✅ 动态外观选项接口：`/api/exteriors`
+- ✅ 外观最低价预览接口：`/api/price-preview`
+- ✅ 扫描/购买接口占位
 - ✅ 购买接口默认 requireManualConfirm，且仅 dry-run
 - ⏳ 待接入 Playwright 扫描与真实购买执行器
 
