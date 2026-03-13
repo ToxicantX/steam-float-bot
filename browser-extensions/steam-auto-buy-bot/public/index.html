@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Steam Auto Buy Bot</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#0f172a;color:#e2e8f0;padding:20px}
+    .card{background:#111827;border-radius:12px;padding:16px;max-width:800px;margin:0 auto 16px}
+    input{width:100%;padding:8px;margin:4px 0 10px;border-radius:8px;border:1px solid #374151;background:#0b1220;color:#fff}
+    button{padding:10px 14px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;margin-right:8px}
+    pre{white-space:pre-wrap;background:#020617;padding:10px;border-radius:8px;border:1px solid #334155}
+    label{font-size:13px;color:#cbd5e1}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Steam 自动购枪配置</h2>
+    <label>targetItem</label><input id="targetItem" />
+    <label>maxFloat</label><input id="maxFloat" type="number" step="0.0001" min="0" max="1" />
+    <label>maxPrice</label><input id="maxPrice" type="number" step="0.01" min="0" />
+    <label>maxSlippage</label><input id="maxSlippage" type="number" step="0.01" min="0" />
+    <label>maxBuysPerRun</label><input id="maxBuysPerRun" type="number" min="1" />
+    <label>requireManualConfirm (true/false)</label><input id="requireManualConfirm" />
+    <button onclick="saveConfig()">保存配置</button>
+    <button onclick="runScan()">开始扫描</button>
+    <button onclick="runBuy()">执行购买(测试)</button>
+  </div>
+
+  <div class="card">
+    <h3>结果 / 日志</h3>
+    <pre id="log">等待操作...</pre>
+  </div>
+
+<script>
+  const ids = ['targetItem','maxFloat','maxPrice','maxSlippage','maxBuysPerRun','requireManualConfirm'];
+  const log = (o)=>document.getElementById('log').textContent = typeof o==='string'?o:JSON.stringify(o,null,2);
+
+  async function loadConfig(){
+    const cfg = await fetch('/api/config').then(r=>r.json());
+    ids.forEach(id=>document.getElementById(id).value = cfg[id]);
+  }
+
+  async function saveConfig(){
+    const body = {
+      targetItem: document.getElementById('targetItem').value,
+      maxFloat: Number(document.getElementById('maxFloat').value),
+      maxPrice: Number(document.getElementById('maxPrice').value),
+      maxSlippage: Number(document.getElementById('maxSlippage').value),
+      maxBuysPerRun: Number(document.getElementById('maxBuysPerRun').value),
+      requireManualConfirm: document.getElementById('requireManualConfirm').value === 'true'
+    };
+    const res = await fetch('/api/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
+    log(res);
+  }
+
+  async function runScan(){
+    const res = await fetch('/api/scan',{method:'POST'}).then(r=>r.json());
+    log(res);
+  }
+
+  async function runBuy(){
+    const confirmed = confirm('确认执行购买流程？（当前为 dry-run）');
+    const resp = await fetch('/api/buy',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirmed})});
+    const data = await resp.json();
+    log(data);
+  }
+
+  loadConfig();
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "targetItem": "AUG | 钢铁哨兵",
+  "maxFloat": 0.15,
+  "maxPrice": 10,
+  "maxSlippage": 0.3,
+  "maxBuysPerRun": 1,
+  "requireManualConfirm": true
+}
