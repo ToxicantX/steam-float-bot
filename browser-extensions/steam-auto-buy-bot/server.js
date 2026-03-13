@@ -109,7 +109,27 @@ app.post('/api/search-items', async (req, res) => {
     const keyword = (req.body?.keyword || cfg.targetKeyword || '').trim();
     if (!keyword) return res.status(400).json({ ok: false, error: 'keyword_required' });
 
-    const data = await steamSearch({ query: keyword, appid: cfg.appid, count: 60 });
+    // 先用原关键词搜；若 0 结果，自动降级到更宽松关键词（如仅武器名）
+    const fallbackQueries = [
+      keyword,
+      keyword.replace(/\s*\|\s*.+$/, '').trim(), // AUG | xxx -> AUG
+      keyword.replace(/[|]/g, ' ').replace(/\s+/g, ' ').trim()
+    ].filter((v, i, arr) => v && arr.indexOf(v) === i);
+
+    let data = null;
+    let usedQuery = keyword;
+    for (const q of fallbackQueries) {
+      const d = await steamSearch({ query: q, appid: cfg.appid, count: 60 });
+      if ((d.total_count || 0) > 0 || (d.results || []).length > 0) {
+        data = d;
+        usedQuery = q;
+        break;
+      }
+      // 记录最后一次结果
+      data = d;
+      usedQuery = q;
+    }
+
     const results = (data.results || []).map((r) => ({
       hashName: r.hash_name,
       name: r.name,
@@ -137,6 +157,7 @@ app.post('/api/search-items', async (req, res) => {
     res.json({
       ok: true,
       keyword,
+      usedQuery,
       total: data.total_count || results.length,
       items: results,
       baseItems: [...baseMap.values()]
