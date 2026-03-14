@@ -32,6 +32,7 @@ const defaultConfig = {
   maxPrice: 10,
   maxBuysPerRun: 1,
   requireManualConfirm: true,
+  strictFloatRequired: true,
   lastScan: null
 };
 
@@ -451,10 +452,13 @@ app.post('/api/scan', async (req, res) => {
           });
 
           const maxFloat = Number(cfg.maxFloat || 1);
+          const strictFloatRequired = cfg.strictFloatRequired !== false;
           for (const row of listingRows) {
             const rowWithinMaxPrice = row.totalPrice != null && row.totalPrice <= Number(cfg.maxPrice || 0);
             const floatInfo = await fetchFloatByInspectLink(row.inspectLink, row);
-            const floatPass = floatInfo.floatOk ? floatInfo.floatValue <= maxFloat : true;
+            const floatPass = floatInfo.floatOk
+              ? floatInfo.floatValue <= maxFloat
+              : (strictFloatRequired ? false : true);
 
             listingCandidates.push({
               marketHashName: v.hashName,
@@ -517,7 +521,9 @@ app.post('/api/scan', async (req, res) => {
       totalListingCandidates: listingCandidates.length,
       candidates,
       listingCandidates,
-      note: '已按外观 + 价格筛选，并在 inspectLink 可用时接入逐条实时 float（不可用时自动回退，不阻断候选）。'
+      note: cfg.strictFloatRequired === false
+        ? '已按外观 + 价格 + 逐条实时 float筛选（float不可用时按宽松模式放行）。'
+        : '已按外观 + 价格 + 逐条实时 float筛选（严格模式：float不可用即不通过）。'
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
