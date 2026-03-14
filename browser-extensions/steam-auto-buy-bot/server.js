@@ -33,8 +33,9 @@ const defaultConfig = {
   maxBuysPerRun: 1,
   requireManualConfirm: true,
   strictFloatRequired: true,
+  preferHoverFirst: true,
   floatApiDelayMs: 450,
-  floatApiRetries: 2,
+  floatApiRetries: 1,
   hoverFallbackEnabled: true,
   hoverTimeoutMs: 10000,
   lastScan: null
@@ -291,12 +292,56 @@ async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeo
 }
 
 async function fetchFloatHybrid({ inspectLink, row, cfg, marketHashName }) {
+  const hoverEnabled = cfg.hoverFallbackEnabled !== false;
+  const preferHoverFirst = cfg.preferHoverFirst !== false;
+
+  if (hoverEnabled && preferHoverFirst) {
+    const hover = await fetchFloatByHover({
+      marketHashName,
+      appid: cfg.appid,
+      listingId: row?.listingId,
+      timeoutMs: cfg.hoverTimeoutMs
+    });
+    if (hover.floatOk) {
+      return {
+        ...hover,
+        floatMeta: { ...hover.floatMeta, order: 'hover->api' }
+      };
+    }
+
+    const api = await fetchFloatByInspectLink(inspectLink, {
+      ...row,
+      floatApiRetries: cfg.floatApiRetries,
+      floatApiDelayMs: cfg.floatApiDelayMs
+    });
+    if (api.floatOk) {
+      return {
+        ...api,
+        floatMeta: { ...(api.floatMeta || {}), fallbackFrom: hover.floatSource, order: 'hover->api' }
+      };
+    }
+
+    return {
+      floatValue: null,
+      floatSource: `${hover.floatSource}+${api.floatSource}`,
+      floatOk: false,
+      floatMeta: {
+        via: 'hybrid',
+        order: 'hover->api',
+        hoverSource: hover.floatSource,
+        apiSource: api.floatSource,
+        apiAttempts: api.floatMeta?.attempts || null
+      }
+    };
+  }
+
+  // default: API first, hover fallback
   const api = await fetchFloatByInspectLink(inspectLink, {
     ...row,
     floatApiRetries: cfg.floatApiRetries,
     floatApiDelayMs: cfg.floatApiDelayMs
   });
-  if (api.floatOk || !cfg.hoverFallbackEnabled) return api;
+  if (api.floatOk || !hoverEnabled) return api;
 
   const hover = await fetchFloatByHover({
     marketHashName,
@@ -310,7 +355,8 @@ async function fetchFloatHybrid({ inspectLink, row, cfg, marketHashName }) {
       floatMeta: {
         ...hover.floatMeta,
         fallbackFrom: api.floatSource,
-        apiAttempts: api.floatMeta?.attempts || null
+        apiAttempts: api.floatMeta?.attempts || null,
+        order: 'api->hover'
       }
     };
   }
@@ -321,6 +367,7 @@ async function fetchFloatHybrid({ inspectLink, row, cfg, marketHashName }) {
     floatOk: false,
     floatMeta: {
       via: 'hybrid',
+      order: 'api->hover',
       apiSource: api.floatSource,
       hoverSource: hover.floatSource,
       apiAttempts: api.floatMeta?.attempts || null
@@ -710,9 +757,12 @@ app.post('/api/scan', async (req, res) => {
         ? '已按外观 + 价格 + 逐条实时 float筛选（float不可用时按宽松模式放行）。'
         : '已按外观 + 价格 + 逐条实时 float筛选（严格模式：float不可用即不通过）。',
       floatCollection: {
-        apiFirst: true,
+        apiFirst: cfg.preferHoverFirst === false,
+        preferHoverFirst: cfg.preferHoverFirst !== false,
         hoverFallbackEnabled: cfg.hoverFallbackEnabled !== false,
-        hoverFallbackNote: 'API 无法返回 float 时，尝试通过 Playwright 打开 Steam 列表并读取 hover 面板。'
+        hoverFallbackNote: cfg.preferHoverFirst === false
+          ? 'API 无法返回 float 时，尝试通过 Playwright 打开 Steam 列表并读取 hover 面板。'
+          : '优先通过 Playwright hover 采集 float，失败后回退 API。'
       }
     });
   } catch (e) {
