@@ -85,6 +85,166 @@ function parsePriceToNumber(text) {
   return Number.isFinite(n) ? n : null;
 }
 
+
+function toMarketHashNameFromListingHref(href = '') {
+  try {
+    const u = new URL(href, 'https://steamcommunity.com');
+    const m = u.pathname.match(/^\/market\/listings\/\d+\/(.+)$/);
+    if (!m) return '';
+    return decodeURIComponent(m[1]);
+  } catch {
+    return '';
+  }
+}
+
+async function scrapeSearchResultCards({ query, appid = 730, maxCards = 80, timeoutMs = 15000 }) {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ userAgent: 'steam-auto-buy-bot/0.3' });
+  const page = await context.newPage();
+  const url = `https://steamcommunity.com/market/search?appid=${appid}&q=${encodeURIComponent(query)}`;
+
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForSelector('#searchResultsRows .market_listing_row_link', { timeout: timeoutMs });
+    await page.waitForTimeout(700);
+
+    const items = await page.evaluate((maxCount) => {
+      const cards = Array.from(document.querySelectorAll('#searchResultsRows .market_listing_row_link')).slice(0, maxCount);
+      return cards.map((card) => {
+        const href = card.getAttribute('href') || '';
+        const name = card.querySelector('.market_listing_item_name')?.textContent?.trim() || '';
+        const listingText = card.querySelector('.market_listing_num_listings_qty')?.textContent?.trim() || '';
+        const priceText = card.querySelector('.normal_price')?.textContent?.trim()
+          || card.querySelector('.sale_price')?.textContent?.trim()
+          || card.querySelector('.market_table_value span')?.textContent?.trim()
+          || '';
+        const icon = card.querySelector('img.market_listing_item_img')?.getAttribute('src') || null;
+        return {
+          href,
+          name,
+          sellPriceText: priceText,
+          sellListings: Number.parseInt(listingText.replace(/[^\d]/g, ''), 10) || 0,
+          icon
+        };
+      });
+    }, Math.max(1, Number(maxCards) || 80));
+
+    const mapped = items
+      .map((it) => {
+        const hashName = toMarketHashNameFromListingHref(it.href);
+        if (!hashName) return null;
+        return {
+          hashName,
+          name: it.name || hashName,
+          sellPriceText: it.sellPriceText || null,
+          sellListings: it.sellListings || 0,
+          appid,
+          icon: it.icon,
+          listingUrl: it.href,
+          baseItem: baseName(hashName),
+          exterior: parseExterior(hashName),
+          weaponPrefix: weaponPrefix(hashName)
+        };
+      })
+      .filter(Boolean);
+
+    return { items: mapped, searchPageUrl: url };
+  } finally {
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+  }
+}
+
+async function scrapeListingRowsViaPlaywright({
+  marketHashName,
+  appid = 730,
+  maxPages = 2,
+  maxBuys = 20,
+  maxFloat = 1,
+  maxPrice = Number.POSITIVE_INFINITY,
+  timeoutMs = 20000
+}) {
+  const { chromium } = await import('playwright');
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ userAgent: 'steam-auto-buy-bot/0.3' });
+  const page = await context.newPage();
+  const listingUrl = `https://steamcommunity.com/market/listings/${appid}/${encodeURIComponent(marketHashName)}`;
+
+  const allRows = [];
+  try {
+    await page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForSelector('#searchResultsRows .market_listing_row', { timeout: timeoutMs });
+
+    const pages = Math.max(1, Number(maxPages) || 1);
+    for (let pageNo = 1; pageNo <= pages; pageNo += 1) {
+      if (pageNo > 1) {
+        const paged = page.locator(`#searchResults_btn_next`);
+        if (!(await paged.count())) break;
+        const disabled = await paged.getAttribute('class');
+        if (String(disabled || '').includes('disabled')) break;
+        await paged.click({ timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(1000);
+      }
+
+      const rows = page.locator('#searchResultsRows .market_listing_row');
+      const count = Math.min(10, await rows.count());
+      for (let i = 0; i < count; i += 1) {
+        const row = rows.nth(i);
+        const rowId = (await row.getAttribute('id')) || '';
+        const listingIdMatch = rowId.match(/^listing_(\d+)$/);
+        const listingId = listingIdMatch?.[1] || null;
+        if (!listingId) continue;
+
+        const priceText = (await row.locator('.market_listing_price_with_fee').first().innerText().catch(() => ''))
+          || (await row.locator('.market_listing_their_price .market_table_value span').first().innerText().catch(() => ''))
+          || '';
+        const totalPrice = parsePriceToNumber(priceText);
+
+        const imageLocator = row.locator(`img[id^="listing_${listingId}_"][id$="_image"], img.market_listing_item_img`).first();
+        if (await imageLocator.count()) {
+          await imageLocator.hover({ timeout: 3000 }).catch(() => {});
+        } else {
+          await row.hover({ timeout: 3000 }).catch(() => {});
+        }
+        await page.waitForTimeout(500);
+
+        const hoverText = await page.evaluate(() => {
+          const ids = ['#market_action_popup', '#largeiteminfo', '#iteminfo0_item_actions', '#iteminfo1_item_actions'];
+          return ids.map((id) => document.querySelector(id)?.textContent || '').filter(Boolean).join('\n');
+        });
+        const floatValue = extractFloatFromText(hoverText);
+
+        allRows.push({
+          listingId,
+          marketHashName,
+          exterior: parseExterior(marketHashName),
+          priceText: priceText || null,
+          totalPrice,
+          floatValue,
+          floatOk: Number.isFinite(floatValue),
+          page: pageNo
+        });
+      }
+    }
+
+    const filtered = allRows
+      .filter((x) => x.totalPrice != null && x.totalPrice <= Number(maxPrice))
+      .filter((x) => x.floatOk && x.floatValue <= Number(maxFloat))
+      .sort((a, b) => (a.totalPrice - b.totalPrice) || (a.floatValue - b.floatValue))
+      .slice(0, Math.max(1, Number(maxBuys) || 1));
+
+    return {
+      listingUrl,
+      scannedRows: allRows,
+      filteredCandidates: filtered
+    };
+  } finally {
+    await context.close().catch(() => {});
+    await browser.close().catch(() => {});
+  }
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
 }
@@ -524,8 +684,8 @@ app.post('/api/search-items', async (req, res) => {
     const weaponFilter = String(req.body?.weaponFilter || '').trim();
     if (!keyword) return res.status(400).json({ ok: false, error: 'keyword_required' });
 
-    const data = await steamSearch({ query: keyword, appid: cfg.appid, count: 100 });
-    let items = (data.results || []).map((r) => mapResult(r, cfg.appid));
+    const scraped = await scrapeSearchResultCards({ query: keyword, appid: cfg.appid, maxCards: 100 });
+    let items = scraped.items || [];
 
     if (weaponFilter) {
       const wf = weaponFilter.toLowerCase();
@@ -556,7 +716,7 @@ app.post('/api/search-items', async (req, res) => {
       items,
       baseItems: [...baseMap.values()],
       weaponPrefixes: [...new Set(items.map((i) => i.weaponPrefix))].sort(),
-      searchPageUrl: `https://steamcommunity.com/market/search?appid=${cfg.appid}&q=${encodeURIComponent(keyword)}`
+      searchPageUrl: scraped.searchPageUrl
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -672,133 +832,48 @@ app.post('/api/listing-rows', async (req, res) => {
 app.post('/api/scan', async (req, res) => {
   try {
     const cfg = readConfig();
-    if (!cfg.selectedBaseItem) return res.status(400).json({ ok: false, error: 'selectedBaseItem_required' });
+    const marketHashName = String(req.body?.marketHashName || cfg.selectedMarketHashName || '').trim();
+    if (!marketHashName) return res.status(400).json({ ok: false, error: 'selectedMarketHashName_required' });
 
-    const data = await steamSearch({ query: cfg.selectedBaseItem, appid: cfg.appid, count: 120 });
-    const selectedExteriors = Array.isArray(cfg.selectedExteriors) ? cfg.selectedExteriors : [];
+    const maxFloat = Number(req.body?.maxFloat ?? cfg.maxFloat ?? 1);
+    const maxPrice = Number(req.body?.maxPrice ?? cfg.maxPrice ?? Number.POSITIVE_INFINITY);
+    const maxBuys = Number(req.body?.maxBuys ?? cfg.maxBuysPerRun ?? 1);
+    const maxPages = Number(req.body?.maxPages ?? 2);
 
-    let variants = (data.results || [])
-      .map((r) => mapResult(r, cfg.appid))
-      .filter((x) => x.baseItem === cfg.selectedBaseItem)
-      .filter((x) => !selectedExteriors.length || selectedExteriors.includes(x.exterior));
-
-    // unique by market_hash_name
-    const uniq = new Map();
-    variants.forEach((v) => uniq.set(v.hashName, v));
-    variants = [...uniq.values()];
-
-    const listingCandidates = [];
-    const candidates = [];
-    for (const v of variants) {
-      try {
-        const p = await priceOverview({ marketHashName: v.hashName, appid: cfg.appid, currency: cfg.currency });
-        const lowestPrice = parsePriceToNumber(p.lowest_price);
-        const withinMaxPrice = lowestPrice != null && lowestPrice <= Number(cfg.maxPrice || 0);
-
-        const range = EXTERIOR_FLOAT_RANGE[v.exterior] || null;
-        const passFloat = range ? Number(cfg.maxFloat || 1) >= range.min : true;
-
-        const pass = withinMaxPrice && passFloat;
-
-        let listingRows = [];
-        try {
-          const listingPayload = await listingRender({ marketHashName: v.hashName, appid: cfg.appid, start: 0, count: 10 });
-          listingRows = mapListingRows(listingPayload, {
-            marketHashName: v.hashName,
-            exterior: v.exterior,
-            maxRows: 10
-          });
-
-          const maxFloat = Number(cfg.maxFloat || 1);
-          const strictFloatRequired = cfg.strictFloatRequired !== false;
-          for (const row of listingRows) {
-            const rowWithinMaxPrice = row.totalPrice != null && row.totalPrice <= Number(cfg.maxPrice || 0);
-            const floatInfo = await fetchFloatHybrid({
-              inspectLink: row.inspectLink,
-              row,
-              cfg,
-              marketHashName: v.hashName
-            });
-            const floatPass = floatInfo.floatOk
-              ? floatInfo.floatValue <= maxFloat
-              : (strictFloatRequired ? false : true);
-
-            listingCandidates.push({
-              marketHashName: v.hashName,
-              displayName: v.name,
-              exterior: v.exterior,
-              listingId: row.listingId,
-              totalPrice: row.totalPrice,
-              convertedPrice: row.convertedPrice,
-              convertedFee: row.convertedFee,
-              inspectLink: row.inspectLink,
-              floatValue: floatInfo.floatValue,
-              floatSource: floatInfo.floatSource,
-              floatOk: floatInfo.floatOk,
-              floatMeta: floatInfo.floatMeta || null,
-              withinMaxPrice: rowWithinMaxPrice,
-              passFloat: floatPass,
-              pass: rowWithinMaxPrice && floatPass
-            });
-          }
-        } catch {
-          // listing rows are best-effort scaffold and should not break existing scan flow
-        }
-
-        candidates.push({
-          marketHashName: v.hashName,
-          displayName: v.name,
-          exterior: v.exterior,
-          sellListings: v.sellListings,
-          listingRowsCount: listingRows.length,
-          lowestPriceText: p.lowest_price || null,
-          lowestPrice,
-          estimatedFloatRange: range,
-          withinMaxPrice,
-          passFloat,
-          pass
-        });
-      } catch (e) {
-        candidates.push({ marketHashName: v.hashName, displayName: v.name, exterior: v.exterior, error: e.message, pass: false });
-      }
-    }
-
-    candidates.sort((a, b) => (a.lowestPrice ?? 999999) - (b.lowestPrice ?? 999999));
-    listingCandidates.sort((a, b) => (a.totalPrice ?? 999999) - (b.totalPrice ?? 999999));
-    const passed = candidates.filter((c) => c.pass);
+    const scraped = await scrapeListingRowsViaPlaywright({
+      marketHashName,
+      appid: cfg.appid,
+      maxPages,
+      maxBuys,
+      maxFloat,
+      maxPrice
+    });
 
     const lastScan = {
       at: new Date().toISOString(),
-      totalChecked: candidates.length,
-      totalPassed: passed.length,
-      passedHashNames: passed.map((p) => p.marketHashName)
+      selectedMarketHashName: marketHashName,
+      totalScannedRows: scraped.scannedRows.length,
+      totalPassed: scraped.filteredCandidates.length,
+      passedListingIds: scraped.filteredCandidates.map((x) => x.listingId)
     };
 
     writeConfig({ ...cfg, lastScan });
 
     res.json({
       ok: true,
-      mode: 'scan-only',
+      mode: 'playwright-v1',
+      marketHashName,
+      listingUrl: scraped.listingUrl,
+      maxPages,
+      maxFloat,
+      maxPrice,
+      maxBuys,
+      totalScannedRows: scraped.scannedRows.length,
+      totalPassed: scraped.filteredCandidates.length,
+      candidates: scraped.filteredCandidates,
+      scannedRows: scraped.scannedRows,
       config: { ...cfg, lastScan },
-      totalChecked: candidates.length,
-      totalPassed: passed.length,
-      totalListingCandidates: listingCandidates.length,
-      candidates,
-      listingCandidates,
-      note: cfg.strictFloatRequired === false
-        ? '已按外观 + 价格 + 逐条实时 float筛选（float不可用时按宽松模式放行）。'
-        : '已按外观 + 价格 + 逐条实时 float筛选（严格模式：float不可用即不通过）。',
-      floatCollection: {
-        apiEnabled: cfg.apiFloatEnabled === true,
-        apiFirst: cfg.preferHoverFirst === false,
-        preferHoverFirst: cfg.preferHoverFirst !== false,
-        hoverFallbackEnabled: cfg.hoverFallbackEnabled !== false,
-        hoverFallbackNote: cfg.apiFloatEnabled === true
-          ? (cfg.preferHoverFirst === false
-              ? 'API 无法返回 float 时，尝试通过 Playwright 打开 Steam 列表并读取 hover 面板。'
-              : '优先通过 Playwright hover 采集 float，失败后回退 API。')
-          : '已禁用 API，当前为纯网页 hover 采集模式。'
-      }
+      note: '已按页面逐页抓取（每页最多10条）并通过 hover 浮窗提取 float，再按价格+float 过滤排序。'
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -812,7 +887,7 @@ app.post('/api/buy', (req, res) => {
   }
 
   const qty = Math.max(1, Number(cfg.maxBuysPerRun || 1));
-  const planned = (cfg.lastScan?.passedHashNames || []).slice(0, qty);
+  const planned = (cfg.lastScan?.passedListingIds || cfg.lastScan?.passedHashNames || []).slice(0, qty);
 
   // 当前阶段仍是安全模拟执行
   res.json({
