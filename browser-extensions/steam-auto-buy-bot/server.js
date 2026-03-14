@@ -96,6 +96,15 @@ async function priceOverview({ marketHashName, appid = 730, currency = 23 }) {
   return resp.json();
 }
 
+function parsePriceToNumber(text) {
+  if (!text) return null;
+  const cleaned = String(text).replace(/[^\d.,]/g, '');
+  if (!cleaned) return null;
+  const normalized = cleaned.replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.');
+  const n = Number.parseFloat(normalized);
+  return Number.isFinite(n) ? n : null;
+}
+
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -325,15 +334,68 @@ app.post('/api/import-listing-url', async (req, res) => {
   }
 });
 
-app.post('/api/scan', (req, res) => {
-  const cfg = readConfig();
-  res.json({
-    ok: true,
-    mode: 'scan-only',
-    config: cfg,
-    candidates: [],
-    note: '扫描执行器待接 Playwright。本阶段已支持：搜索枪名、动态外观、最低价预览。'
-  });
+app.post('/api/scan', async (req, res) => {
+  try {
+    const cfg = readConfig();
+
+    if (!cfg.selectedBaseItem) {
+      return res.status(400).json({ ok: false, error: 'selectedBaseItem_required' });
+    }
+
+    const data = await steamSearch({ query: cfg.selectedBaseItem, appid: cfg.appid, count: 120 });
+    const all = (data.results || []).filter((r) => baseName(r.hash_name || '') === cfg.selectedBaseItem);
+
+    const selectedExteriors = Array.isArray(cfg.selectedExteriors) ? cfg.selectedExteriors : [];
+    const variants = all
+      .map((r) => ({
+        exterior: parseExterior(r.hash_name) || '未标注',
+        marketHashName: r.hash_name,
+        sellListings: r.sell_listings || 0,
+        samplePriceText: r.sell_price_text || null
+      }))
+      .filter((v) => selectedExteriors.length === 0 || selectedExteriors.includes(v.exterior));
+
+    const candidates = [];
+    for (const v of variants) {
+      try {
+        const p = await priceOverview({ marketHashName: v.marketHashName, appid: cfg.appid, currency: cfg.currency });
+        const lowestNum = parsePriceToNumber(p.lowest_price);
+        const withinMaxPrice = lowestNum != null && lowestNum <= Number(cfg.maxPrice || 0);
+
+        candidates.push({
+          marketHashName: v.marketHashName,
+          exterior: v.exterior,
+          sellListings: v.sellListings,
+          lowestPriceText: p.lowest_price || null,
+          lowestPrice: lowestNum,
+          withinMaxPrice,
+          pass: withinMaxPrice
+        });
+      } catch (e) {
+        candidates.push({
+          marketHashName: v.marketHashName,
+          exterior: v.exterior,
+          sellListings: v.sellListings,
+          error: e.message,
+          pass: false
+        });
+      }
+    }
+
+    const passed = candidates.filter((c) => c.pass);
+
+    res.json({
+      ok: true,
+      mode: 'scan-only',
+      config: cfg,
+      totalChecked: candidates.length,
+      totalPassed: passed.length,
+      candidates,
+      note: '当前为价格与外观筛选扫描（未接入实时 float 抓取）。'
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 app.post('/api/buy', (req, res) => {
