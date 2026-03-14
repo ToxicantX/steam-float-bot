@@ -100,6 +100,68 @@ async function priceOverview({ marketHashName, appid = 730, currency = 23 }) {
   return resp.json();
 }
 
+async function listingRender({ marketHashName, appid = 730, start = 0, count = 20 }) {
+  const encodedName = encodeURIComponent(marketHashName);
+  const url = new URL(`https://steamcommunity.com/market/listings/${appid}/${encodedName}/render/`);
+  url.searchParams.set('start', String(start));
+  url.searchParams.set('count', String(count));
+  url.searchParams.set('currency', '23');
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('norender', '1');
+
+  const resp = await fetch(url, { headers: { 'User-Agent': 'steam-auto-buy-bot/0.3' } });
+  if (!resp.ok) throw new Error(`steam_listing_http_${resp.status}`);
+  return resp.json();
+}
+
+function buildAssetMap(assets = {}) {
+  const map = new Map();
+  for (const appAssets of Object.values(assets || {})) {
+    for (const contextAssets of Object.values(appAssets || {})) {
+      for (const [assetId, asset] of Object.entries(contextAssets || {})) {
+        map.set(assetId, asset);
+      }
+    }
+  }
+  return map;
+}
+
+function mapListingRows(payload, { marketHashName, exterior = '', maxRows = 20 } = {}) {
+  const listingInfo = payload?.listinginfo || {};
+  const assetMap = buildAssetMap(payload?.assets || {});
+
+  const rows = [];
+  for (const [listingId, info] of Object.entries(listingInfo)) {
+    if (rows.length >= maxRows) break;
+
+    const asset = assetMap.get(String(info.asset?.id || '')) || null;
+    const convertedPrice = Number.isFinite(info.converted_price)
+      ? info.converted_price / 100
+      : null;
+
+    rows.push({
+      listingId,
+      marketHashName,
+      exterior,
+      convertedPrice,
+      convertedFee: Number.isFinite(info.converted_fee) ? info.converted_fee / 100 : null,
+      convertedCurrencyId: info.converted_currencyid ?? null,
+      totalPrice: Number.isFinite(info.converted_price) && Number.isFinite(info.converted_fee)
+        ? (info.converted_price + info.converted_fee) / 100
+        : convertedPrice,
+      assetId: info.asset?.id || null,
+      contextId: info.asset?.contextid || null,
+      appid: info.asset?.appid || null,
+      inspectLink: asset?.market_actions?.[0]?.link || null,
+      estimatedFloat: null,
+      floatSource: 'placeholder'
+    });
+  }
+
+  rows.sort((a, b) => (a.totalPrice ?? 999999) - (b.totalPrice ?? 999999));
+  return rows;
+}
+
 function mapResult(r, fallbackAppid = 730) {
   return {
     hashName: r.hash_name,
@@ -285,6 +347,34 @@ app.post('/api/price-preview', async (req, res) => {
   }
 });
 
+app.post('/api/listing-rows', async (req, res) => {
+  try {
+    const cfg = readConfig();
+    const marketHashName = String(req.body?.marketHashName || cfg.selectedMarketHashName || '').trim();
+    const exterior = String(req.body?.exterior || parseExterior(marketHashName) || '').trim();
+    const start = Math.max(0, Number(req.body?.start || 0));
+    const count = Math.min(100, Math.max(1, Number(req.body?.count || 20)));
+
+    if (!marketHashName) {
+      return res.status(400).json({ ok: false, error: 'marketHashName_required' });
+    }
+
+    const payload = await listingRender({ marketHashName, appid: cfg.appid, start, count });
+    const rows = mapListingRows(payload, { marketHashName, exterior, maxRows: count });
+
+    res.json({
+      ok: true,
+      marketHashName,
+      exterior,
+      totalListings: payload?.total_count ?? rows.length,
+      returned: rows.length,
+      rows
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 app.post('/api/scan', async (req, res) => {
   try {
     const cfg = readConfig();
@@ -303,6 +393,7 @@ app.post('/api/scan', async (req, res) => {
     variants.forEach((v) => uniq.set(v.hashName, v));
     variants = [...uniq.values()];
 
+    const listingCandidates = [];
     const candidates = [];
     for (const v of variants) {
       try {
@@ -315,11 +406,43 @@ app.post('/api/scan', async (req, res) => {
 
         const pass = withinMaxPrice && passFloat;
 
+        let listingRows = [];
+        try {
+          const listingPayload = await listingRender({ marketHashName: v.hashName, appid: cfg.appid, start: 0, count: 10 });
+          listingRows = mapListingRows(listingPayload, {
+            marketHashName: v.hashName,
+            exterior: v.exterior,
+            maxRows: 10
+          });
+
+          for (const row of listingRows) {
+            const rowWithinMaxPrice = row.totalPrice != null && row.totalPrice <= Number(cfg.maxPrice || 0);
+            listingCandidates.push({
+              marketHashName: v.hashName,
+              displayName: v.name,
+              exterior: v.exterior,
+              listingId: row.listingId,
+              totalPrice: row.totalPrice,
+              convertedPrice: row.convertedPrice,
+              convertedFee: row.convertedFee,
+              inspectLink: row.inspectLink,
+              estimatedFloat: null,
+              floatSource: 'placeholder',
+              withinMaxPrice: rowWithinMaxPrice,
+              passFloat: null,
+              pass: rowWithinMaxPrice
+            });
+          }
+        } catch {
+          // listing rows are best-effort scaffold and should not break existing scan flow
+        }
+
         candidates.push({
           marketHashName: v.hashName,
           displayName: v.name,
           exterior: v.exterior,
           sellListings: v.sellListings,
+          listingRowsCount: listingRows.length,
           lowestPriceText: p.lowest_price || null,
           lowestPrice,
           estimatedFloatRange: range,
@@ -333,6 +456,7 @@ app.post('/api/scan', async (req, res) => {
     }
 
     candidates.sort((a, b) => (a.lowestPrice ?? 999999) - (b.lowestPrice ?? 999999));
+    listingCandidates.sort((a, b) => (a.totalPrice ?? 999999) - (b.totalPrice ?? 999999));
     const passed = candidates.filter((c) => c.pass);
 
     const lastScan = {
@@ -350,8 +474,10 @@ app.post('/api/scan', async (req, res) => {
       config: { ...cfg, lastScan },
       totalChecked: candidates.length,
       totalPassed: passed.length,
+      totalListingCandidates: listingCandidates.length,
       candidates,
-      note: '已按外观 + 价格 + 估算磨损区间筛选（当前未接入逐件实时 float）。'
+      listingCandidates,
+      note: '已按外观 + 价格 + 估算磨损区间筛选，并返回逐条 listing 候选（当前未接入逐件实时 float）。'
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
