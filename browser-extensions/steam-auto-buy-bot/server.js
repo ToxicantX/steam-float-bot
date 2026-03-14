@@ -33,7 +33,16 @@ const defaultConfig = {
   maxBuysPerRun: 1,
   requireManualConfirm: true,
   strictFloatRequired: true,
+  floatApiDelayMs: 450,
+  floatApiRetries: 2,
+  hoverFallbackEnabled: true,
+  hoverTimeoutMs: 10000,
   lastScan: null
+};
+
+const RUNTIME_STATE = {
+  lastFloatApiCallAt: 0,
+  hoverBrowser: null
 };
 
 function ensureConfig() {
@@ -72,6 +81,10 @@ function parsePriceToNumber(text) {
   const normalized = cleaned.replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.');
   const n = Number.parseFloat(normalized);
   return Number.isFinite(n) ? n : null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
 }
 
 async function steamSearch({ query, appid = 730, start = 0, count = 100 }) {
@@ -131,22 +144,188 @@ async function fetchFloatByInspectLink(inspectLink, listing = null) {
   const url = new URL('https://api.csgofloat.com/');
   url.searchParams.set('url', normalized);
 
-  try {
-    const resp = await fetch(url, { headers: { 'User-Agent': 'steam-auto-buy-bot/0.3' } });
-    if (!resp.ok) {
-      return { floatValue: null, floatSource: `csgofloat_http_${resp.status}`, floatOk: false };
+  const retries = Math.max(0, Number(listing?.floatApiRetries ?? 2));
+  const minDelayMs = Math.max(200, Number(listing?.floatApiDelayMs ?? 450));
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const sinceLastCall = Date.now() - RUNTIME_STATE.lastFloatApiCallAt;
+    if (sinceLastCall < minDelayMs) {
+      await sleep(minDelayMs - sinceLastCall);
     }
 
-    const payload = await resp.json();
-    const floatValue = payload?.iteminfo?.floatvalue;
-    if (Number.isFinite(floatValue)) {
-      return { floatValue, floatSource: 'csgofloat', floatOk: true };
-    }
+    try {
+      RUNTIME_STATE.lastFloatApiCallAt = Date.now();
+      const resp = await fetch(url, { headers: { 'User-Agent': 'steam-auto-buy-bot/0.3' } });
+      if (!resp.ok) {
+        const retryable = resp.status === 429 || resp.status >= 500;
+        if (retryable && attempt < retries) {
+          await sleep(minDelayMs * (attempt + 1));
+          continue;
+        }
+        return {
+          floatValue: null,
+          floatSource: `csgofloat_http_${resp.status}`,
+          floatOk: false,
+          floatMeta: { attempts: attempt + 1, via: 'api' }
+        };
+      }
 
-    return { floatValue: null, floatSource: 'csgofloat_no_float', floatOk: false };
-  } catch {
-    return { floatValue: null, floatSource: 'csgofloat_error', floatOk: false };
+      const payload = await resp.json();
+      const floatValue = payload?.iteminfo?.floatvalue;
+      if (Number.isFinite(floatValue)) {
+        return {
+          floatValue,
+          floatSource: 'csgofloat',
+          floatOk: true,
+          floatMeta: { attempts: attempt + 1, via: 'api' }
+        };
+      }
+
+      return {
+        floatValue: null,
+        floatSource: 'csgofloat_no_float',
+        floatOk: false,
+        floatMeta: { attempts: attempt + 1, via: 'api' }
+      };
+    } catch {
+      if (attempt < retries) {
+        await sleep(minDelayMs * (attempt + 1));
+        continue;
+      }
+      return {
+        floatValue: null,
+        floatSource: 'csgofloat_error',
+        floatOk: false,
+        floatMeta: { attempts: attempt + 1, via: 'api' }
+      };
+    }
   }
+
+  return {
+    floatValue: null,
+    floatSource: 'csgofloat_retries_exhausted',
+    floatOk: false,
+    floatMeta: { attempts: retries + 1, via: 'api' }
+  };
+}
+
+function extractFloatFromText(text = '') {
+  const m = String(text).match(/(?:float(?:\s*value)?|磨损[值度])\s*[:：]?\s*(0?\.\d{1,16})/i);
+  if (!m) return null;
+  const n = Number.parseFloat(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+async function getHoverBrowser() {
+  if (RUNTIME_STATE.hoverBrowser) return RUNTIME_STATE.hoverBrowser;
+  const { chromium } = await import('playwright');
+  RUNTIME_STATE.hoverBrowser = await chromium.launch({ headless: true });
+  return RUNTIME_STATE.hoverBrowser;
+}
+
+async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeoutMs = 10000 }) {
+  if (!listingId || !marketHashName) {
+    return { floatValue: null, floatSource: 'hover_missing_input', floatOk: false, floatMeta: { via: 'hover' } };
+  }
+
+  let browser;
+  try {
+    browser = await getHoverBrowser();
+  } catch {
+    return { floatValue: null, floatSource: 'hover_playwright_unavailable', floatOk: false, floatMeta: { via: 'hover' } };
+  }
+
+  const context = await browser.newContext({ userAgent: 'steam-auto-buy-bot/0.3' });
+  const page = await context.newPage();
+  const encodedName = encodeURIComponent(marketHashName);
+  const pageUrl = `https://steamcommunity.com/market/listings/${appid}/${encodedName}`;
+  try {
+    await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    const listingSelector = `#listing_${listingId}`;
+    await page.waitForSelector(listingSelector, { timeout: Math.min(timeoutMs, 7000) });
+
+    const hoverTargets = [
+      `${listingSelector} .market_listing_item_img_link`,
+      `${listingSelector} .market_listing_item_name_link`,
+      listingSelector
+    ];
+
+    let hovered = false;
+    for (const selector of hoverTargets) {
+      const el = page.locator(selector).first();
+      if (await el.count()) {
+        await el.hover({ timeout: 1500 }).catch(() => {});
+        hovered = true;
+        break;
+      }
+    }
+
+    if (!hovered) {
+      return { floatValue: null, floatSource: 'hover_target_missing', floatOk: false, floatMeta: { via: 'hover' } };
+    }
+
+    await page.waitForTimeout(900);
+    const bodyText = await page.locator('body').innerText();
+    const floatValue = extractFloatFromText(bodyText);
+    if (Number.isFinite(floatValue)) {
+      return { floatValue, floatSource: 'steam_hover', floatOk: true, floatMeta: { via: 'hover' } };
+    }
+
+    const hoverTexts = await page.evaluate(() => {
+      const ids = ['#market_action_popup', '#iteminfo0_item_actions', '#iteminfo1_item_actions', '#largeiteminfo'];
+      return ids
+        .map((id) => document.querySelector(id)?.textContent || '')
+        .filter(Boolean)
+        .join('\n');
+    });
+    const parsed = extractFloatFromText(hoverTexts);
+    if (Number.isFinite(parsed)) {
+      return { floatValue: parsed, floatSource: 'steam_hover', floatOk: true, floatMeta: { via: 'hover' } };
+    }
+
+    return { floatValue: null, floatSource: 'hover_no_float', floatOk: false, floatMeta: { via: 'hover' } };
+  } catch {
+    return { floatValue: null, floatSource: 'hover_error', floatOk: false, floatMeta: { via: 'hover' } };
+  } finally {
+    await context.close().catch(() => {});
+  }
+}
+
+async function fetchFloatHybrid({ inspectLink, row, cfg, marketHashName }) {
+  const api = await fetchFloatByInspectLink(inspectLink, {
+    ...row,
+    floatApiRetries: cfg.floatApiRetries,
+    floatApiDelayMs: cfg.floatApiDelayMs
+  });
+  if (api.floatOk || !cfg.hoverFallbackEnabled) return api;
+
+  const hover = await fetchFloatByHover({
+    marketHashName,
+    appid: cfg.appid,
+    listingId: row?.listingId,
+    timeoutMs: cfg.hoverTimeoutMs
+  });
+  if (hover.floatOk) {
+    return {
+      ...hover,
+      floatMeta: {
+        ...hover.floatMeta,
+        fallbackFrom: api.floatSource,
+        apiAttempts: api.floatMeta?.attempts || null
+      }
+    };
+  }
+
+  return {
+    floatValue: null,
+    floatSource: `${api.floatSource}+${hover.floatSource}`,
+    floatOk: false,
+    floatMeta: {
+      via: 'hybrid',
+      apiSource: api.floatSource,
+      hoverSource: hover.floatSource,
+      apiAttempts: api.floatMeta?.attempts || null
+    }
+  };
 }
 
 function buildAssetMap(assets = {}) {
@@ -455,7 +634,12 @@ app.post('/api/scan', async (req, res) => {
           const strictFloatRequired = cfg.strictFloatRequired !== false;
           for (const row of listingRows) {
             const rowWithinMaxPrice = row.totalPrice != null && row.totalPrice <= Number(cfg.maxPrice || 0);
-            const floatInfo = await fetchFloatByInspectLink(row.inspectLink, row);
+            const floatInfo = await fetchFloatHybrid({
+              inspectLink: row.inspectLink,
+              row,
+              cfg,
+              marketHashName: v.hashName
+            });
             const floatPass = floatInfo.floatOk
               ? floatInfo.floatValue <= maxFloat
               : (strictFloatRequired ? false : true);
@@ -472,6 +656,7 @@ app.post('/api/scan', async (req, res) => {
               floatValue: floatInfo.floatValue,
               floatSource: floatInfo.floatSource,
               floatOk: floatInfo.floatOk,
+              floatMeta: floatInfo.floatMeta || null,
               withinMaxPrice: rowWithinMaxPrice,
               passFloat: floatPass,
               pass: rowWithinMaxPrice && floatPass
@@ -523,7 +708,12 @@ app.post('/api/scan', async (req, res) => {
       listingCandidates,
       note: cfg.strictFloatRequired === false
         ? '已按外观 + 价格 + 逐条实时 float筛选（float不可用时按宽松模式放行）。'
-        : '已按外观 + 价格 + 逐条实时 float筛选（严格模式：float不可用即不通过）。'
+        : '已按外观 + 价格 + 逐条实时 float筛选（严格模式：float不可用即不通过）。',
+      floatCollection: {
+        apiFirst: true,
+        hoverFallbackEnabled: cfg.hoverFallbackEnabled !== false,
+        hoverFallbackNote: 'API 无法返回 float 时，尝试通过 Playwright 打开 Steam 列表并读取 hover 面板。'
+      }
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -547,6 +737,13 @@ app.post('/api/buy', (req, res) => {
     planned,
     note: '当前为模拟下单（dry-run）。真实购买执行器待接入。'
   });
+});
+
+process.on('exit', () => {
+  if (RUNTIME_STATE.hoverBrowser) {
+    RUNTIME_STATE.hoverBrowser.close().catch(() => {});
+    RUNTIME_STATE.hoverBrowser = null;
+  }
 });
 
 app.listen(PORT, () => {
