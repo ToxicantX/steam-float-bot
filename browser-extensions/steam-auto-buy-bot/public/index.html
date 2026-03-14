@@ -179,6 +179,13 @@
   }
 
   async function selectSearchItem(it){
+    const save = await fetch('/api/select-item', {
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({item: it})
+    }).then(r=>r.json());
+    if (!save.ok) return log(save);
+
     const url = `https://steamcommunity.com/market/listings/${it.appid || 730}/${encodeURIComponent(it.hashName)}`;
     document.getElementById('listingUrl').value = url;
     await importListingUrl();

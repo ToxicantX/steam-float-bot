@@ -6,24 +6,33 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const app = express();
-const PORT = 3040;
+const PORT = Number(process.env.PORT || 3040);
 
 const DATA_DIR = path.join(__dirname, 'data');
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
+
+const EXTERIOR_FLOAT_RANGE = {
+  'Factory New': { min: 0.0, max: 0.07 },
+  'Minimal Wear': { min: 0.07, max: 0.15 },
+  'Field-Tested': { min: 0.15, max: 0.38 },
+  'Well-Worn': { min: 0.38, max: 0.45 },
+  'Battle-Scarred': { min: 0.45, max: 1.0 }
+};
 
 const defaultConfig = {
   appid: 730,
   currency: 23,
   listingUrl: '',
+  targetKeyword: '',
+  weaponFilter: '',
+  selectedBaseItem: '',
   selectedMarketHashName: '',
-  targetKeyword: 'AUG | 钢铁哨兵',
-  selectedBaseItem: 'AUG | 钢铁哨兵',
   selectedExteriors: [],
   maxFloat: 0.15,
   maxPrice: 10,
-  maxSlippage: 0.3,
   maxBuysPerRun: 1,
-  requireManualConfirm: true
+  requireManualConfirm: true,
+  lastScan: null
 };
 
 function ensureConfig() {
@@ -34,15 +43,7 @@ function ensureConfig() {
 function readConfig() {
   ensureConfig();
   const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
-  // 向前兼容旧配置字段
-  const migrated = {
-    ...defaultConfig,
-    ...raw,
-    targetKeyword: raw.targetKeyword || raw.targetItem || defaultConfig.targetKeyword,
-    selectedBaseItem: raw.selectedBaseItem || raw.targetItem || defaultConfig.selectedBaseItem,
-    selectedExteriors: Array.isArray(raw.selectedExteriors) ? raw.selectedExteriors : defaultConfig.selectedExteriors
-  };
-  return migrated;
+  return { ...defaultConfig, ...raw };
 }
 
 function writeConfig(cfg) {
@@ -55,45 +56,12 @@ function parseExterior(hashName = '') {
 }
 
 function baseName(hashName = '') {
-  return hashName
-    .replace(/\s*(?:\(([^)]+)\)|（([^）]+)）)\s*$/, '')
-    .trim();
+  return hashName.replace(/\s*(?:\(([^)]+)\)|（([^）]+)）)\s*$/, '').trim();
 }
 
 function weaponPrefix(hashName = '') {
   const m = hashName.match(/^([^|]+)\|/);
   return m ? m[1].trim() : 'Unknown';
-}
-
-async function steamSearch({ query, appid = 730, start = 0, count = 50 }) {
-  const url = new URL('https://steamcommunity.com/market/search/render/');
-  url.searchParams.set('query', query);
-  url.searchParams.set('start', String(start));
-  url.searchParams.set('count', String(count));
-  url.searchParams.set('search_descriptions', '0');
-  url.searchParams.set('sort_column', 'default');
-  url.searchParams.set('sort_dir', 'desc');
-  url.searchParams.set('appid', String(appid));
-  url.searchParams.set('norender', '1');
-
-  const resp = await fetch(url, {
-    headers: { 'User-Agent': 'steam-auto-buy-bot/0.2' }
-  });
-  if (!resp.ok) throw new Error(`steam_search_http_${resp.status}`);
-  return resp.json();
-}
-
-async function priceOverview({ marketHashName, appid = 730, currency = 23 }) {
-  const url = new URL('https://steamcommunity.com/market/priceoverview/');
-  url.searchParams.set('appid', String(appid));
-  url.searchParams.set('currency', String(currency));
-  url.searchParams.set('market_hash_name', marketHashName);
-
-  const resp = await fetch(url, {
-    headers: { 'User-Agent': 'steam-auto-buy-bot/0.2' }
-  });
-  if (!resp.ok) throw new Error(`steam_price_http_${resp.status}`);
-  return resp.json();
 }
 
 function parsePriceToNumber(text) {
@@ -105,183 +73,64 @@ function parsePriceToNumber(text) {
   return Number.isFinite(n) ? n : null;
 }
 
+async function steamSearch({ query, appid = 730, start = 0, count = 100 }) {
+  const url = new URL('https://steamcommunity.com/market/search/render/');
+  url.searchParams.set('query', query);
+  url.searchParams.set('start', String(start));
+  url.searchParams.set('count', String(count));
+  url.searchParams.set('search_descriptions', '0');
+  url.searchParams.set('sort_column', 'default');
+  url.searchParams.set('sort_dir', 'desc');
+  url.searchParams.set('appid', String(appid));
+  url.searchParams.set('norender', '1');
+
+  const resp = await fetch(url, { headers: { 'User-Agent': 'steam-auto-buy-bot/0.3' } });
+  if (!resp.ok) throw new Error(`steam_search_http_${resp.status}`);
+  return resp.json();
+}
+
+async function priceOverview({ marketHashName, appid = 730, currency = 23 }) {
+  const url = new URL('https://steamcommunity.com/market/priceoverview/');
+  url.searchParams.set('appid', String(appid));
+  url.searchParams.set('currency', String(currency));
+  url.searchParams.set('market_hash_name', marketHashName);
+
+  const resp = await fetch(url, { headers: { 'User-Agent': 'steam-auto-buy-bot/0.3' } });
+  if (!resp.ok) throw new Error(`steam_price_http_${resp.status}`);
+  return resp.json();
+}
+
+function mapResult(r, fallbackAppid = 730) {
+  return {
+    hashName: r.hash_name,
+    name: r.name,
+    sellPriceText: r.sell_price_text,
+    sellListings: r.sell_listings,
+    appid: r.asset_description?.appid || fallbackAppid,
+    icon: r.asset_description?.icon_url
+      ? `https://community.fastly.steamstatic.com/economy/image/${r.asset_description.icon_url}/96fx96f`
+      : null,
+    baseItem: baseName(r.hash_name),
+    exterior: parseExterior(r.hash_name),
+    weaponPrefix: weaponPrefix(r.hash_name)
+  };
+}
+
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-app.get('/api/config', (req, res) => {
-  res.json(readConfig());
-});
+app.get('/api/config', (req, res) => res.json(readConfig()));
 
 app.post('/api/config', (req, res) => {
-  const oldCfg = readConfig();
-  const merged = { ...oldCfg, ...req.body };
-  writeConfig(merged);
-  res.json({ ok: true, config: merged });
-});
-
-app.post('/api/search-items', async (req, res) => {
-  try {
-    const cfg = readConfig();
-    const keyword = (req.body?.keyword || cfg.targetKeyword || '').trim();
-    const weaponFilter = (req.body?.weaponFilter || '').trim();
-    if (!keyword) return res.status(400).json({ ok: false, error: 'keyword_required' });
-
-    const isLikelyChineseName = /[\u4e00-\u9fa5]/.test(keyword) && !keyword.includes('|');
-
-    const fallbackQueries = isLikelyChineseName
-      ? [keyword, keyword.replace(/\s+/g, '').trim()]
-      : [
-          keyword,
-          keyword.replace(/\s*\|\s*.+$/, '').trim(),
-          keyword.replace(/[|]/g, ' ').replace(/\s+/g, ' ').trim()
-        ];
-
-    let dedupQueries = fallbackQueries.filter((v, i, arr) => v && arr.indexOf(v) === i);
-
-    // 中文关键词在部分区域可能检索不到，若给了武器前缀，追加武器兜底检索
-    if (isLikelyChineseName && weaponFilter) {
-      dedupQueries = [...dedupQueries, weaponFilter].filter((v, i, arr) => v && arr.indexOf(v) === i);
-    }
-
-    let data = null;
-    let usedQuery = keyword;
-    for (const q of dedupQueries) {
-      const d = await steamSearch({ query: q, appid: cfg.appid, count: 100 });
-      if ((d.total_count || 0) > 0 || (d.results || []).length > 0) {
-        data = d;
-        usedQuery = q;
-        break;
-      }
-      data = d;
-      usedQuery = q;
-    }
-
-    let results = (data.results || []).map((r) => ({
-      hashName: r.hash_name,
-      name: r.name,
-      sellPriceText: r.sell_price_text,
-      sellListings: r.sell_listings,
-      appid: r.asset_description?.appid || cfg.appid,
-      icon: r.asset_description?.icon_url ? `https://community.fastly.steamstatic.com/economy/image/${r.asset_description.icon_url}/96fx96f` : null,
-      baseItem: baseName(r.hash_name),
-      exterior: parseExterior(r.hash_name),
-      weaponPrefix: weaponPrefix(r.hash_name)
-    }));
-
-    if (isLikelyChineseName && usedQuery === keyword) {
-      results = results.filter((r) => r.baseItem.includes(keyword));
-    }
-
-    if (weaponFilter) {
-      const wf = weaponFilter.toLowerCase();
-      results = results.filter((r) => r.weaponPrefix.toLowerCase() === wf);
-    }
-
-    const baseMap = new Map();
-    for (const it of results) {
-      if (!baseMap.has(it.baseItem)) {
-        baseMap.set(it.baseItem, {
-          baseItem: it.baseItem,
-          weaponPrefix: it.weaponPrefix,
-          sampleHashName: it.hashName,
-          samplePrice: it.sellPriceText,
-          count: 0
-        });
-      }
-      baseMap.get(it.baseItem).count += 1;
-    }
-
-    const weaponPrefixes = [...new Set(results.map((r) => r.weaponPrefix))].sort();
-
-    res.json({
-      ok: true,
-      keyword,
-      usedQuery,
-      isLikelyChineseName,
-      total: results.length,
-      items: results,
-      baseItems: [...baseMap.values()],
-      weaponPrefixes
-    });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
-app.post('/api/exteriors', async (req, res) => {
-  try {
-    const cfg = readConfig();
-    const baseItem = (req.body?.baseItem || cfg.selectedBaseItem || '').trim();
-    if (!baseItem) return res.status(400).json({ ok: false, error: 'baseItem_required' });
-
-    const data = await steamSearch({ query: baseItem, appid: cfg.appid, count: 100 });
-    const results = data.results || [];
-
-    const variants = [];
-    const seen = new Set();
-
-    for (const r of results) {
-      const hn = r.hash_name || '';
-      if (baseName(hn) !== baseItem) continue;
-      const ext = parseExterior(hn) || '未标注';
-      const key = `${ext}::${hn}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      variants.push({
-        exterior: ext,
-        marketHashName: hn,
-        samplePrice: r.sell_price_text || null,
-        sellListings: r.sell_listings || 0
-      });
-    }
-
-    const exteriorOptions = [...new Set(variants.map((v) => v.exterior))];
-    res.json({ ok: true, baseItem, exteriorOptions, variants });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
-app.post('/api/price-preview', async (req, res) => {
-  try {
-    const cfg = readConfig();
-    const variants = req.body?.variants || [];
-    if (!Array.isArray(variants) || variants.length === 0) {
-      return res.status(400).json({ ok: false, error: 'variants_required' });
-    }
-
-    const rows = [];
-    for (const v of variants) {
-      try {
-        const p = await priceOverview({ marketHashName: v.marketHashName, appid: cfg.appid, currency: cfg.currency });
-        rows.push({
-          exterior: v.exterior,
-          marketHashName: v.marketHashName,
-          success: p.success,
-          lowestPriceText: p.lowest_price || null,
-          medianPriceText: p.median_price || null,
-          volume: p.volume || null
-        });
-      } catch (e) {
-        rows.push({
-          exterior: v.exterior,
-          marketHashName: v.marketHashName,
-          success: false,
-          error: e.message
-        });
-      }
-    }
-
-    res.json({ ok: true, rows, note: '价格来自 Steam priceoverview。' });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: e.message });
-  }
+  const cfg = { ...readConfig(), ...req.body };
+  writeConfig(cfg);
+  res.json({ ok: true, config: cfg });
 });
 
 app.post('/api/import-listing-url', async (req, res) => {
   try {
     const cfg = readConfig();
-    const listingUrl = (req.body?.listingUrl || '').trim();
+    const listingUrl = String(req.body?.listingUrl || '').trim();
     if (!listingUrl) return res.status(400).json({ ok: false, error: 'listingUrl_required' });
 
     let u;
@@ -295,40 +144,142 @@ app.post('/api/import-listing-url', async (req, res) => {
     const selectedBaseItem = baseName(marketHashName);
     const exterior = parseExterior(marketHashName);
 
-    // get price overview for direct listing
-    let price = null;
-    try {
-      const p = await priceOverview({ marketHashName, appid, currency: cfg.currency });
-      price = {
-        lowestPriceText: p.lowest_price || null,
-        medianPriceText: p.median_price || null,
-        volume: p.volume || null,
-        success: !!p.success
-      };
-    } catch (e) {
-      price = { success: false, error: e.message };
-    }
-
     const merged = {
       ...cfg,
       appid,
       listingUrl,
-      selectedMarketHashName: marketHashName,
+      targetKeyword: selectedBaseItem,
       selectedBaseItem,
-      selectedExteriors: exterior ? [exterior] : cfg.selectedExteriors,
-      targetKeyword: selectedBaseItem
+      selectedMarketHashName: marketHashName,
+      selectedExteriors: exterior ? [exterior] : cfg.selectedExteriors
     };
+
+    writeConfig(merged);
+    res.json({ ok: true, config: merged, selectedBaseItem, marketHashName, exterior });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/search-items', async (req, res) => {
+  try {
+    const cfg = readConfig();
+    const keyword = String(req.body?.keyword || cfg.targetKeyword || '').trim();
+    const weaponFilter = String(req.body?.weaponFilter || '').trim();
+    if (!keyword) return res.status(400).json({ ok: false, error: 'keyword_required' });
+
+    const data = await steamSearch({ query: keyword, appid: cfg.appid, count: 100 });
+    let items = (data.results || []).map((r) => mapResult(r, cfg.appid));
+
+    if (weaponFilter) {
+      const wf = weaponFilter.toLowerCase();
+      items = items.filter((i) => i.weaponPrefix.toLowerCase() === wf);
+    }
+
+    const baseMap = new Map();
+    for (const it of items) {
+      if (!baseMap.has(it.baseItem)) {
+        baseMap.set(it.baseItem, {
+          baseItem: it.baseItem,
+          weaponPrefix: it.weaponPrefix,
+          sampleHashName: it.hashName,
+          samplePrice: it.sellPriceText,
+          count: 0
+        });
+      }
+      baseMap.get(it.baseItem).count += 1;
+    }
+
+    const merged = { ...cfg, targetKeyword: keyword, weaponFilter };
     writeConfig(merged);
 
     res.json({
       ok: true,
-      appid,
-      marketHashName,
-      selectedBaseItem,
-      exterior,
-      price,
-      config: merged
+      keyword,
+      total: items.length,
+      items,
+      baseItems: [...baseMap.values()],
+      weaponPrefixes: [...new Set(items.map((i) => i.weaponPrefix))].sort(),
+      searchPageUrl: `https://steamcommunity.com/market/search?appid=${cfg.appid}&q=${encodeURIComponent(keyword)}`
     });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/select-item', (req, res) => {
+  const cfg = readConfig();
+  const selected = req.body?.item;
+  if (!selected?.hashName) return res.status(400).json({ ok: false, error: 'item_hashName_required' });
+
+  const merged = {
+    ...cfg,
+    selectedMarketHashName: selected.hashName,
+    selectedBaseItem: baseName(selected.hashName),
+    selectedExteriors: selected.exterior ? [selected.exterior] : cfg.selectedExteriors,
+    targetKeyword: baseName(selected.hashName)
+  };
+  writeConfig(merged);
+
+  res.json({ ok: true, config: merged });
+});
+
+app.post('/api/exteriors', async (req, res) => {
+  try {
+    const cfg = readConfig();
+    const baseItem = (req.body?.baseItem || cfg.selectedBaseItem || '').trim();
+    if (!baseItem) return res.status(400).json({ ok: false, error: 'baseItem_required' });
+
+    const data = await steamSearch({ query: baseItem, appid: cfg.appid, count: 120 });
+    const variants = (data.results || [])
+      .map((r) => mapResult(r, cfg.appid))
+      .filter((x) => x.baseItem === baseItem)
+      .map((x) => ({
+        exterior: x.exterior || '未标注',
+        marketHashName: x.hashName,
+        samplePrice: x.sellPriceText || null,
+        sellListings: x.sellListings || 0
+      }));
+
+    const dedup = [];
+    const seen = new Set();
+    for (const v of variants) {
+      const key = `${v.exterior}::${v.marketHashName}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dedup.push(v);
+    }
+
+    res.json({ ok: true, baseItem, exteriorOptions: [...new Set(dedup.map((x) => x.exterior))], variants: dedup });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/price-preview', async (req, res) => {
+  try {
+    const cfg = readConfig();
+    const variants = Array.isArray(req.body?.variants) ? req.body.variants : [];
+    if (!variants.length) return res.status(400).json({ ok: false, error: 'variants_required' });
+
+    const rows = [];
+    for (const v of variants) {
+      try {
+        const p = await priceOverview({ marketHashName: v.marketHashName, appid: cfg.appid, currency: cfg.currency });
+        rows.push({
+          exterior: v.exterior,
+          marketHashName: v.marketHashName,
+          success: !!p.success,
+          lowestPriceText: p.lowest_price || null,
+          medianPriceText: p.median_price || null,
+          volume: p.volume || null
+        });
+      } catch (e) {
+        rows.push({ exterior: v.exterior, marketHashName: v.marketHashName, success: false, error: e.message });
+      }
+    }
+
+    res.json({ ok: true, rows });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
   }
@@ -337,61 +288,70 @@ app.post('/api/import-listing-url', async (req, res) => {
 app.post('/api/scan', async (req, res) => {
   try {
     const cfg = readConfig();
-
-    if (!cfg.selectedBaseItem) {
-      return res.status(400).json({ ok: false, error: 'selectedBaseItem_required' });
-    }
+    if (!cfg.selectedBaseItem) return res.status(400).json({ ok: false, error: 'selectedBaseItem_required' });
 
     const data = await steamSearch({ query: cfg.selectedBaseItem, appid: cfg.appid, count: 120 });
-    const all = (data.results || []).filter((r) => baseName(r.hash_name || '') === cfg.selectedBaseItem);
-
     const selectedExteriors = Array.isArray(cfg.selectedExteriors) ? cfg.selectedExteriors : [];
-    const variants = all
-      .map((r) => ({
-        exterior: parseExterior(r.hash_name) || '未标注',
-        marketHashName: r.hash_name,
-        sellListings: r.sell_listings || 0,
-        samplePriceText: r.sell_price_text || null
-      }))
-      .filter((v) => selectedExteriors.length === 0 || selectedExteriors.includes(v.exterior));
+
+    let variants = (data.results || [])
+      .map((r) => mapResult(r, cfg.appid))
+      .filter((x) => x.baseItem === cfg.selectedBaseItem)
+      .filter((x) => !selectedExteriors.length || selectedExteriors.includes(x.exterior));
+
+    // unique by market_hash_name
+    const uniq = new Map();
+    variants.forEach((v) => uniq.set(v.hashName, v));
+    variants = [...uniq.values()];
 
     const candidates = [];
     for (const v of variants) {
       try {
-        const p = await priceOverview({ marketHashName: v.marketHashName, appid: cfg.appid, currency: cfg.currency });
-        const lowestNum = parsePriceToNumber(p.lowest_price);
-        const withinMaxPrice = lowestNum != null && lowestNum <= Number(cfg.maxPrice || 0);
+        const p = await priceOverview({ marketHashName: v.hashName, appid: cfg.appid, currency: cfg.currency });
+        const lowestPrice = parsePriceToNumber(p.lowest_price);
+        const withinMaxPrice = lowestPrice != null && lowestPrice <= Number(cfg.maxPrice || 0);
+
+        const range = EXTERIOR_FLOAT_RANGE[v.exterior] || null;
+        const passFloat = range ? Number(cfg.maxFloat || 1) >= range.min : true;
+
+        const pass = withinMaxPrice && passFloat;
 
         candidates.push({
-          marketHashName: v.marketHashName,
+          marketHashName: v.hashName,
+          displayName: v.name,
           exterior: v.exterior,
           sellListings: v.sellListings,
           lowestPriceText: p.lowest_price || null,
-          lowestPrice: lowestNum,
+          lowestPrice,
+          estimatedFloatRange: range,
           withinMaxPrice,
-          pass: withinMaxPrice
+          passFloat,
+          pass
         });
       } catch (e) {
-        candidates.push({
-          marketHashName: v.marketHashName,
-          exterior: v.exterior,
-          sellListings: v.sellListings,
-          error: e.message,
-          pass: false
-        });
+        candidates.push({ marketHashName: v.hashName, displayName: v.name, exterior: v.exterior, error: e.message, pass: false });
       }
     }
 
+    candidates.sort((a, b) => (a.lowestPrice ?? 999999) - (b.lowestPrice ?? 999999));
     const passed = candidates.filter((c) => c.pass);
+
+    const lastScan = {
+      at: new Date().toISOString(),
+      totalChecked: candidates.length,
+      totalPassed: passed.length,
+      passedHashNames: passed.map((p) => p.marketHashName)
+    };
+
+    writeConfig({ ...cfg, lastScan });
 
     res.json({
       ok: true,
       mode: 'scan-only',
-      config: cfg,
+      config: { ...cfg, lastScan },
       totalChecked: candidates.length,
       totalPassed: passed.length,
       candidates,
-      note: '当前为价格与外观筛选扫描（未接入实时 float 抓取）。'
+      note: '已按外观 + 价格 + 估算磨损区间筛选（当前未接入逐件实时 float）。'
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -403,7 +363,18 @@ app.post('/api/buy', (req, res) => {
   if (cfg.requireManualConfirm && !req.body?.confirmed) {
     return res.status(400).json({ ok: false, error: 'manual_confirmation_required' });
   }
-  res.json({ ok: true, mode: 'dry-run', note: '购买执行器尚未接入，当前仅演示确认流程。' });
+
+  const qty = Math.max(1, Number(cfg.maxBuysPerRun || 1));
+  const planned = (cfg.lastScan?.passedHashNames || []).slice(0, qty);
+
+  // 当前阶段仍是安全模拟执行
+  res.json({
+    ok: true,
+    mode: 'dry-run',
+    plannedCount: planned.length,
+    planned,
+    note: '当前为模拟下单（dry-run）。真实购买执行器待接入。'
+  });
 });
 
 app.listen(PORT, () => {
