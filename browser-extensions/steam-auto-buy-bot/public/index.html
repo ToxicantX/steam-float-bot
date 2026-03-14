@@ -291,10 +291,30 @@
     }
   }
 
+  function formatScanLog(res){
+    if (!res || !res.ok) return JSON.stringify(res, null, 2);
+    const lines = [];
+    lines.push(`扫描完成: ${res.totalPassed}/${res.totalChecked} 通过, listing 候选 ${res.totalListingCandidates || 0}`);
+
+    const rows = (res.listingCandidates || []).slice(0, 20);
+    if (rows.length) {
+      lines.push('\n前 20 条 listing 候选:');
+      rows.forEach((x, i) => {
+        const price = x.totalPrice == null ? 'N/A' : x.totalPrice.toFixed(2);
+        const floatPart = x.floatOk ? ` | float=${Number(x.floatValue).toFixed(6)}` : '';
+        lines.push(`${i + 1}. ${x.marketHashName} | ¥${price}${floatPart} | pass=${x.pass}`);
+      });
+    }
+
+    lines.push('\n原始响应:');
+    lines.push(JSON.stringify(res, null, 2));
+    return lines.join('\n');
+  }
+
   async function runScan(){
     await saveConfig();
     const res = await fetch('/api/scan',{method:'POST'}).then(r=>r.json());
-    log(res);
+    log(formatScanLog(res));
   }
 
   async function runBuy(){

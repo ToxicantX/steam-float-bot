@@ -114,6 +114,40 @@ async function listingRender({ marketHashName, appid = 730, start = 0, count = 2
   return resp.json();
 }
 
+function normalizeInspectLink(link, listing) {
+  if (!link) return null;
+  return String(link)
+    .replace('%listingid%', String(listing?.listingId || ''))
+    .replace('%assetid%', String(listing?.assetId || ''));
+}
+
+async function fetchFloatByInspectLink(inspectLink, listing = null) {
+  const normalized = normalizeInspectLink(inspectLink, listing || {});
+  if (!normalized) {
+    return { floatValue: null, floatSource: 'no_inspect_link', floatOk: false };
+  }
+
+  const url = new URL('https://api.csgofloat.com/');
+  url.searchParams.set('url', normalized);
+
+  try {
+    const resp = await fetch(url, { headers: { 'User-Agent': 'steam-auto-buy-bot/0.3' } });
+    if (!resp.ok) {
+      return { floatValue: null, floatSource: `csgofloat_http_${resp.status}`, floatOk: false };
+    }
+
+    const payload = await resp.json();
+    const floatValue = payload?.iteminfo?.floatvalue;
+    if (Number.isFinite(floatValue)) {
+      return { floatValue, floatSource: 'csgofloat', floatOk: true };
+    }
+
+    return { floatValue: null, floatSource: 'csgofloat_no_float', floatOk: false };
+  } catch {
+    return { floatValue: null, floatSource: 'csgofloat_error', floatOk: false };
+  }
+}
+
 function buildAssetMap(assets = {}) {
   const map = new Map();
   for (const appAssets of Object.values(assets || {})) {
@@ -153,8 +187,9 @@ function mapListingRows(payload, { marketHashName, exterior = '', maxRows = 20 }
       contextId: info.asset?.contextid || null,
       appid: info.asset?.appid || null,
       inspectLink: asset?.market_actions?.[0]?.link || null,
-      estimatedFloat: null,
-      floatSource: 'placeholder'
+      floatValue: null,
+      floatSource: 'unavailable',
+      floatOk: false
     });
   }
 
@@ -415,8 +450,12 @@ app.post('/api/scan', async (req, res) => {
             maxRows: 10
           });
 
+          const maxFloat = Number(cfg.maxFloat || 1);
           for (const row of listingRows) {
             const rowWithinMaxPrice = row.totalPrice != null && row.totalPrice <= Number(cfg.maxPrice || 0);
+            const floatInfo = await fetchFloatByInspectLink(row.inspectLink, row);
+            const floatPass = floatInfo.floatOk ? floatInfo.floatValue <= maxFloat : true;
+
             listingCandidates.push({
               marketHashName: v.hashName,
               displayName: v.name,
@@ -426,11 +465,12 @@ app.post('/api/scan', async (req, res) => {
               convertedPrice: row.convertedPrice,
               convertedFee: row.convertedFee,
               inspectLink: row.inspectLink,
-              estimatedFloat: null,
-              floatSource: 'placeholder',
+              floatValue: floatInfo.floatValue,
+              floatSource: floatInfo.floatSource,
+              floatOk: floatInfo.floatOk,
               withinMaxPrice: rowWithinMaxPrice,
-              passFloat: null,
-              pass: rowWithinMaxPrice
+              passFloat: floatPass,
+              pass: rowWithinMaxPrice && floatPass
             });
           }
         } catch {
@@ -477,7 +517,7 @@ app.post('/api/scan', async (req, res) => {
       totalListingCandidates: listingCandidates.length,
       candidates,
       listingCandidates,
-      note: '已按外观 + 价格 + 估算磨损区间筛选，并返回逐条 listing 候选（当前未接入逐件实时 float）。'
+      note: '已按外观 + 价格筛选，并在 inspectLink 可用时接入逐条实时 float（不可用时自动回退，不阻断候选）。'
     });
   } catch (e) {
     res.status(500).json({ ok: false, error: e.message });
