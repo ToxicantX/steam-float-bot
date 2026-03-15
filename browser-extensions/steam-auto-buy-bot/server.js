@@ -39,6 +39,8 @@ const defaultConfig = {
   floatApiRetries: 1,
   hoverFallbackEnabled: true,
   hoverTimeoutMs: 10000,
+  hoverDebugMode: true,
+  hoverHeadless: false,
   lastScan: null
 };
 
@@ -445,27 +447,27 @@ async function fetchFloatByInspectLink(inspectLink, listing = null) {
 }
 
 function extractFloatFromText(text = '') {
-  const m = String(text).match(/(?:float(?:\s*value)?|磨损[值度])\s*[:：]?\s*(0?\.\d{1,16})/i);
+  const m = String(text).match(/(?:float(?:\s*value)?|磨损(?:率|值|度)?)\s*[:：]?\s*(0?\.\d{1,16})/i);
   if (!m) return null;
   const n = Number.parseFloat(m[1]);
   return Number.isFinite(n) ? n : null;
 }
 
-async function getHoverBrowser() {
+async function getHoverBrowser({ headless = true } = {}) {
   if (RUNTIME_STATE.hoverBrowser) return RUNTIME_STATE.hoverBrowser;
   const { chromium } = await import('playwright');
-  RUNTIME_STATE.hoverBrowser = await chromium.launch({ headless: true });
+  RUNTIME_STATE.hoverBrowser = await chromium.launch({ headless, slowMo: headless ? 0 : 120 });
   return RUNTIME_STATE.hoverBrowser;
 }
 
-async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeoutMs = 10000 }) {
+async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeoutMs = 10000, debugMode = false, headless = true }) {
   if (!listingId || !marketHashName) {
     return { floatValue: null, floatSource: 'hover_missing_input', floatOk: false, floatMeta: { via: 'hover' } };
   }
 
   let browser;
   try {
-    browser = await getHoverBrowser();
+    browser = await getHoverBrowser({ headless });
   } catch {
     return { floatValue: null, floatSource: 'hover_playwright_unavailable', floatOk: false, floatMeta: { via: 'hover' } };
   }
@@ -480,6 +482,8 @@ async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeo
     await page.waitForSelector(listingSelector, { timeout: Math.min(timeoutMs, 7000) });
 
     const hoverTargets = [
+      `#listing_${listingId}_image`,
+      `${listingSelector} .market_listing_item_img`,
       `${listingSelector} .market_listing_item_img_link`,
       `${listingSelector} .market_listing_item_name_link`,
       listingSelector
@@ -499,7 +503,7 @@ async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeo
       return { floatValue: null, floatSource: 'hover_target_missing', floatOk: false, floatMeta: { via: 'hover' } };
     }
 
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(1200);
     const bodyText = await page.locator('body').innerText();
     const floatValue = extractFloatFromText(bodyText);
     if (Number.isFinite(floatValue)) {
@@ -508,14 +512,25 @@ async function fetchFloatByHover({ marketHashName, appid = 730, listingId, timeo
 
     const hoverTexts = await page.evaluate(() => {
       const ids = ['#market_action_popup', '#iteminfo0_item_actions', '#iteminfo1_item_actions', '#largeiteminfo'];
-      return ids
-        .map((id) => document.querySelector(id)?.textContent || '')
-        .filter(Boolean)
-        .join('\n');
+      const byId = ids.map((id) => document.querySelector(id)?.textContent || '').filter(Boolean);
+      const extra = Array.from(document.querySelectorAll('div,span'))
+        .map((el) => (el.textContent || '').trim())
+        .filter((t) => t && t.length < 240 && /(磨损|float)/i.test(t));
+      return [...byId, ...extra].join('\n');
     });
     const parsed = extractFloatFromText(hoverTexts);
     if (Number.isFinite(parsed)) {
       return { floatValue: parsed, floatSource: 'steam_hover', floatOk: true, floatMeta: { via: 'hover' } };
+    }
+
+    if (debugMode) {
+      try {
+        const dbgDir = '/tmp/steam-auto-buy-bot-debug';
+        fs.mkdirSync(dbgDir, { recursive: true });
+        const stamp = `${Date.now()}_${listingId}`;
+        await page.screenshot({ path: `${dbgDir}/hover_${stamp}.png`, fullPage: true });
+        fs.writeFileSync(`${dbgDir}/hover_${stamp}.txt`, hoverTexts + '\n\n---BODY---\n' + bodyText);
+      } catch {}
     }
 
     return { floatValue: null, floatSource: 'hover_no_float', floatOk: false, floatMeta: { via: 'hover' } };
@@ -536,7 +551,9 @@ async function fetchFloatHybrid({ inspectLink, row, cfg, marketHashName }) {
       marketHashName,
       appid: cfg.appid,
       listingId: row?.listingId,
-      timeoutMs: cfg.hoverTimeoutMs
+      timeoutMs: cfg.hoverTimeoutMs,
+      debugMode: cfg.hoverDebugMode === true,
+      headless: cfg.hoverHeadless !== false
     });
     if (hover.floatOk) {
       return {
@@ -594,7 +611,9 @@ async function fetchFloatHybrid({ inspectLink, row, cfg, marketHashName }) {
       marketHashName,
       appid: cfg.appid,
       listingId: row?.listingId,
-      timeoutMs: cfg.hoverTimeoutMs
+      timeoutMs: cfg.hoverTimeoutMs,
+      debugMode: cfg.hoverDebugMode === true,
+      headless: cfg.hoverHeadless !== false
     });
     if (hover.floatOk) {
       return { ...hover, floatMeta: { ...(hover.floatMeta || {}), order: 'hover-only' } };
