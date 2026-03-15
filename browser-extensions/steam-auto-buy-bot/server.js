@@ -131,15 +131,51 @@ async function scrapeSearchResultCards({ query, appid = 730, maxCards = 80, time
       await page.waitForTimeout(350);
     }
 
+    let items = [];
+
     if (!found) {
-      const title = await page.title().catch(() => 'N/A');
-      const htmlSnippet = await page.content().then((h) => h.slice(0, 1200)).catch(() => '');
-      throw new Error(`search_results_not_found title=${title} url=${url} snippet=${htmlSnippet.replace(/\s+/g, ' ').slice(0, 260)}`);
+      // 页面 DOM 没渲染结果时，回退到页面同源 render 请求（沿用页面会话上下文）
+      const renderData = await page.evaluate(async ({ q, appid, maxCount }) => {
+        try {
+          const u = new URL('/market/search/render/', location.origin);
+          u.searchParams.set('query', q);
+          u.searchParams.set('start', '0');
+          u.searchParams.set('count', String(Math.max(20, maxCount)));
+          u.searchParams.set('search_descriptions', '0');
+          u.searchParams.set('sort_column', 'default');
+          u.searchParams.set('sort_dir', 'desc');
+          u.searchParams.set('appid', String(appid));
+          u.searchParams.set('norender', '1');
+          const r = await fetch(u.toString(), { credentials: 'include' });
+          if (!r.ok) return { ok: false, status: r.status, results: [] };
+          const j = await r.json();
+          return { ok: true, status: 200, results: j.results || [] };
+        } catch {
+          return { ok: false, status: 0, results: [] };
+        }
+      }, { q: query, appid, maxCount: Math.max(1, Number(maxCards) || 80) });
+
+      if (renderData?.ok && Array.isArray(renderData.results) && renderData.results.length > 0) {
+        items = renderData.results.slice(0, Math.max(1, Number(maxCards) || 80)).map((r) => ({
+          href: `https://steamcommunity.com/market/listings/${appid}/${encodeURIComponent(r.hash_name || '')}`,
+          name: r.name || r.hash_name || '',
+          sellPriceText: r.sell_price_text || '',
+          sellListings: r.sell_listings || 0,
+          icon: r.asset_description?.icon_url
+            ? `https://community.fastly.steamstatic.com/economy/image/${r.asset_description.icon_url}/96fx96f`
+            : null
+        }));
+      } else {
+        const title = await page.title().catch(() => 'N/A');
+        const htmlSnippet = await page.content().then((h) => h.slice(0, 1200)).catch(() => '');
+        throw new Error(`search_results_not_found title=${title} url=${url} snippet=${htmlSnippet.replace(/\s+/g, ' ').slice(0, 260)}`);
+      }
     }
 
-    await page.waitForTimeout(600);
+    if (!items.length) {
+      await page.waitForTimeout(600);
 
-    const items = await page.evaluate((maxCount) => {
+      items = await page.evaluate((maxCount) => {
       // 统一用链接节点优先，回退用 row 节点包一层
       let cards = Array.from(document.querySelectorAll('#searchResultsRows .market_listing_row_link'));
       if (!cards.length) {
@@ -166,6 +202,7 @@ async function scrapeSearchResultCards({ query, appid = 730, maxCards = 80, time
         };
       });
     }, Math.max(1, Number(maxCards) || 80));
+    }
 
     const mapped = items
       .map((it) => {
