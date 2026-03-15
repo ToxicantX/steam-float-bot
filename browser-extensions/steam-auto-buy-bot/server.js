@@ -106,25 +106,62 @@ async function scrapeSearchResultCards({ query, appid = 730, maxCards = 80, time
 
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await page.waitForSelector('#searchResultsRows .market_listing_row_link', { timeout: timeoutMs });
-    await page.waitForTimeout(700);
+
+    // 更鲁棒的等待：支持不同结构与懒加载
+    const startAt = Date.now();
+    let found = false;
+    while (Date.now() - startAt < timeoutMs) {
+      const c = await page.evaluate(() => {
+        const selectors = [
+          '#searchResultsRows .market_listing_row_link',
+          '#searchResultsRows .market_listing_row',
+          '#searchResultsRows .market_listing_searchresult',
+          '#searchResultsRows [id^="result_"]'
+        ];
+        for (const s of selectors) {
+          const n = document.querySelectorAll(s).length;
+          if (n > 0) return n;
+        }
+        return 0;
+      });
+      if (c > 0) {
+        found = true;
+        break;
+      }
+      await page.waitForTimeout(350);
+    }
+
+    if (!found) {
+      const title = await page.title().catch(() => 'N/A');
+      const htmlSnippet = await page.content().then((h) => h.slice(0, 1200)).catch(() => '');
+      throw new Error(`search_results_not_found title=${title} url=${url} snippet=${htmlSnippet.replace(/\s+/g, ' ').slice(0, 260)}`);
+    }
+
+    await page.waitForTimeout(600);
 
     const items = await page.evaluate((maxCount) => {
-      const cards = Array.from(document.querySelectorAll('#searchResultsRows .market_listing_row_link')).slice(0, maxCount);
+      // 统一用链接节点优先，回退用 row 节点包一层
+      let cards = Array.from(document.querySelectorAll('#searchResultsRows .market_listing_row_link'));
+      if (!cards.length) {
+        cards = Array.from(document.querySelectorAll('#searchResultsRows .market_listing_row')).map((row) => row.closest('a') || row);
+      }
+      cards = cards.slice(0, maxCount);
+
       return cards.map((card) => {
-        const href = card.getAttribute('href') || '';
-        const name = card.querySelector('.market_listing_item_name')?.textContent?.trim() || '';
-        const listingText = card.querySelector('.market_listing_num_listings_qty')?.textContent?.trim() || '';
-        const priceText = card.querySelector('.normal_price')?.textContent?.trim()
-          || card.querySelector('.sale_price')?.textContent?.trim()
-          || card.querySelector('.market_table_value span')?.textContent?.trim()
+        const href = card.getAttribute('href') || card.querySelector('a.market_listing_row_link')?.getAttribute('href') || '';
+        const scope = card.matches('.market_listing_row') ? card : (card.querySelector('.market_listing_row') || card);
+        const name = scope.querySelector('.market_listing_item_name')?.textContent?.trim() || '';
+        const listingText = scope.querySelector('.market_listing_num_listings_qty')?.textContent?.trim() || '';
+        const priceText = scope.querySelector('.normal_price')?.textContent?.trim()
+          || scope.querySelector('.sale_price')?.textContent?.trim()
+          || scope.querySelector('.market_table_value span')?.textContent?.trim()
           || '';
-        const icon = card.querySelector('img.market_listing_item_img')?.getAttribute('src') || null;
+        const icon = scope.querySelector('img.market_listing_item_img')?.getAttribute('src') || null;
         return {
           href,
           name,
           sellPriceText: priceText,
-          sellListings: Number.parseInt(listingText.replace(/[^\d]/g, ''), 10) || 0,
+          sellListings: Number.parseInt((listingText || '').replace(/[^\d]/g, ''), 10) || 0,
           icon
         };
       });
